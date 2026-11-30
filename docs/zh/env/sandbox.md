@@ -139,10 +139,12 @@ boxd auth keys create lambchat --org <your-org>
 ### 生命周期行为
 
 - 机器创建时开启 `isolated`。机器运行由模型驱动的代码，因此不会加入组织的私有网络。
-- 每个对话在 `/home/boxd/sessions/<session>` 中工作。命令以 `boxd` 用户在 `bash` 下运行。用户的沙箱环境变量随每条命令发送，不保存在机器上。
+- 每个对话在 `/home/boxd/sessions/<session>` 中工作。命令以 `boxd` 用户在 `bash` 下运行。用户的沙箱环境变量随每条命令传入，不会保存在机器配置中。
 - `SANDBOX_PAUSE_WHEN_IDLE=true` 时，没有运行需要机器时 LambChat 会让机器休眠。下一条命令会唤醒机器，文件和运行中的进程都会保留。已停止的机器会在下次使用时启动。
 - 如果绑定的机器在 LambChat 之外被删除，绑定会被保留，工作区会显示为不可用，而不是创建一个空工作区。
 - LambChat 不会删除用户的机器。不再需要的机器请在 boxd 控制台或 CLI 中删除。
+- 每个使用沙箱的用户对应一台机器，这些机器计入组织的机器数量上限。
+- 机器创建后请保持 `BOXD_REGION` 不变。LambChat 按机器 ID 在该区域中查找每个用户的机器。
 
 ## 示例
 

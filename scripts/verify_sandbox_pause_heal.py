@@ -97,7 +97,7 @@ async def main():
     from src.kernel.config import settings
     from src.kernel.config.service import initialize_settings
     await initialize_settings()
-    if settings.SANDBOX_PLATFORM not in {"e2b", "cubesandbox"}:
+    if settings.SANDBOX_PLATFORM not in {"e2b", "cubesandbox", "boxd"}:
         print("SKIP:not-cloud")
         return
     from src.infra.storage.mongodb import get_mongo_client
@@ -113,6 +113,11 @@ async def main():
         from src.infra.sandbox._adapters import E2BSandboxAdapter as Adapter
         adapter = Adapter(api_key=settings.E2B_API_KEY, template=settings.E2B_TEMPLATE,
                           timeout=settings.E2B_TIMEOUT)
+    elif settings.SANDBOX_PLATFORM == "boxd":
+        from src.infra.sandbox._adapters import BoxdSandboxAdapter as Adapter
+        adapter = Adapter(api_key=settings.BOXD_API_KEY, org=settings.BOXD_ORG,
+                          region=settings.BOXD_REGION, snapshot=settings.BOXD_SNAPSHOT,
+                          name_prefix=settings.BOXD_NAME_PREFIX)
     else:
         from src.infra.sandbox._adapters import CubeSandboxAdapter as Adapter
         adapter = Adapter(api_url=settings.CUBE_API_URL, template=settings.CUBE_TEMPLATE,
@@ -128,7 +133,9 @@ async def main():
     adapter.pause_sandbox(sandbox)
     info = adapter.get_sandbox_info(sandbox)
     state = info.get("state", "unknown")
-    if state != "paused":
+    # boxd hibernates on pause: the state is "suspended" briefly, then "hibernated".
+    paused_states = {"hibernated", "suspended"} if settings.SANDBOX_PLATFORM == "boxd" else {"paused"}
+    if state not in paused_states:
         print(f"FAIL:pause-state:{state}")
         return
     print(f"OK:{sandbox_id}")
@@ -156,6 +163,11 @@ async def main():
                 adapter = Adapter(api_key=settings.E2B_API_KEY,
                                   template=settings.E2B_TEMPLATE,
                                   timeout=settings.E2B_TIMEOUT)
+            elif settings.SANDBOX_PLATFORM == "boxd":
+                from src.infra.sandbox._adapters import BoxdSandboxAdapter as Adapter
+                adapter = Adapter(api_key=settings.BOXD_API_KEY, org=settings.BOXD_ORG,
+                                  region=settings.BOXD_REGION, snapshot=settings.BOXD_SNAPSHOT,
+                                  name_prefix=settings.BOXD_NAME_PREFIX)
             else:
                 from src.infra.sandbox._adapters import CubeSandboxAdapter as Adapter
                 adapter = Adapter(api_url=settings.CUBE_API_URL,
@@ -254,8 +266,8 @@ def main() -> int:
     try:
         platform = kubectl_exec(deploy_args, PREFLIGHT_SCRIPT)
         print(f"[preflight] SANDBOX_PLATFORM={platform}")
-        if platform not in {"e2b", "cubesandbox"}:
-            print(f"✅ SKIP  云端沙箱暂停恢复检验仅适用 e2b/cubesandbox（当前 {platform}）")
+        if platform not in {"e2b", "cubesandbox", "boxd"}:
+            print(f"✅ SKIP  云端沙箱暂停恢复检验仅适用 e2b/cubesandbox/boxd（当前 {platform}）")
             print('RESULT:{"ok": true, "skip": true, "reason": "platform=' + platform + '"}')
             return 0
 

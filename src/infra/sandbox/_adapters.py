@@ -394,7 +394,11 @@ class BoxdSandboxAdapter:
     """
 
     # Statuses in which a machine can take commands (standby and hibernation wake on exec).
-    USABLE_STATES = frozenset({"pending", "starting", "running", "suspended", "hibernated"})
+    USABLE_STATES = frozenset(
+        {"pending", "starting", "running", "suspended", "hibernated", "migrating"}
+    )
+    # Statuses in which the machine is already asleep or stopped (nothing to hibernate).
+    ASLEEP_STATES = frozenset({"hibernated", "stopped"})
     # Statuses that need an explicit start first.
     STOPPED_STATES = frozenset({"stopped"})
 
@@ -405,15 +409,13 @@ class BoxdSandboxAdapter:
         region: str = "",
         snapshot: str = "",
         name_prefix: str = "lambchat",
-        timeout: int = 1800,
     ):
         self._api_key = api_key
         self._org = org
         self._region = region
         self._snapshot = snapshot
         self._name_prefix = name_prefix
-        self._timeout = timeout
-        self._client: object | None = None
+        self._client: Any = None
         self._client_key: tuple[str, str] | None = None
 
     def _sync_from_settings(self) -> None:
@@ -424,7 +426,6 @@ class BoxdSandboxAdapter:
         self._region = settings.BOXD_REGION
         self._snapshot = settings.BOXD_SNAPSHOT
         self._name_prefix = settings.BOXD_NAME_PREFIX
-        self._timeout = settings.BOXD_TIMEOUT
 
     def _get_client(self):
         """A boxd client for the current key and region (rebuilt when they change)."""
@@ -437,14 +438,45 @@ class BoxdSandboxAdapter:
         if self._client is None or self._client_key != key:
             from boxd import Boxd
 
+            previous = self._client
             self._client = Boxd(api_key=self._api_key, region=self._region or None)
             self._client_key = key
+            if previous is not None:
+                try:
+                    previous.close()
+                except Exception as e:
+                    logger.debug("[boxd] Closing the previous client failed: %s", e)
         return self._client
+
+    def _open_async_client(self):
+        from boxd import AsyncBoxd
+
+        return AsyncBoxd(api_key=self._api_key, region=self._region or None)
 
     def _machine(self, machine_id: str):
         from src.infra.backend.boxd import BoxdMachine
 
-        return BoxdMachine(client=self._get_client(), machine_id=machine_id)
+        return BoxdMachine(
+            client=self._get_client(),
+            machine_id=machine_id,
+            open_async=self._open_async_client,
+        )
+
+    def machine_for(self, machine_id: str):
+        """A handle on a machine by id, without any API call."""
+        self._sync_from_settings()
+        return self._machine(machine_id)
+
+    def get_status(self, machine_id: str) -> str | None:
+        """The machine's status without waking or starting it. None if it is gone."""
+        from boxd.errors import NotFoundError
+
+        self._sync_from_settings()
+        client: Any = self._get_client()
+        try:
+            return str(client.machines.get(machine_id).status).lower()
+        except NotFoundError:
+            return None
 
     def _machine_name(self) -> str:
         import uuid

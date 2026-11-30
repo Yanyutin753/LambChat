@@ -421,7 +421,6 @@ class SandboxFactory:
                 region=config.region,
                 snapshot=config.snapshot,
                 name_prefix=config.name_prefix,
-                timeout=config.timeout,
             )
             created, _work_dir = adapter.create_sandbox()
             machine = cast(BoxdMachine, created)

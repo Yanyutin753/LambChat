@@ -139,10 +139,12 @@ boxd auth keys create lambchat --org <your-org>
 ### Lifecycle behavior
 
 - Machines are created with `isolated` on. They run model-driven code, so they never join your organization's private network.
-- Each chat works in `/home/boxd/sessions/<session>`. Commands run under `bash` as the `boxd` user. The user's sandbox environment variables are sent with every command and are not stored on the machine.
+- Each chat works in `/home/boxd/sessions/<session>`. Commands run under `bash` as the `boxd` user. The user's sandbox environment variables are passed to every command and are not saved in the machine's configuration.
 - With `SANDBOX_PAUSE_WHEN_IDLE=true`, LambChat hibernates the machine when no run needs it. The next command wakes it with its files and running processes intact. A stopped machine is started on next use.
 - If a bound machine was deleted outside LambChat, the binding is kept and the workspace reports it as unavailable instead of creating an empty one.
 - LambChat does not delete a user's machine. Delete machines you no longer need from the boxd console or CLI.
+- Each user who uses the sandbox gets one machine, and these machines count toward your organization's machine limit.
+- Keep `BOXD_REGION` fixed once machines exist. LambChat finds each user's machine by id in that region.
 
 ## Examples
 

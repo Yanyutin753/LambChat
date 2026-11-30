@@ -4,7 +4,7 @@
 事故：CubeSandbox 的 files.read 恒返回 lossy 解码文本，Word/PDF 等二进制
 经 download_files 交付时字节被 U+FFFD 替换破坏；E2B async 车道因管理器
 平台快照失效恒降级线程车道（issue #877）。本脚本在目标环境的真实沙箱
-后端上做字节级 round-trip 校验，四个云平台（e2b/cubesandbox/daytona）
+后端上做字节级 round-trip 校验，云平台（e2b/cubesandbox/daytona/boxd）
 全适用，local 平台输出 SKIP。
 
 覆盖：
@@ -111,6 +111,11 @@ async def main():
                                       sandbox_domain=settings.CUBE_SANDBOX_DOMAIN,
                                       timeout=settings.CUBE_TIMEOUT,
                                       request_timeout=settings.CUBE_REQUEST_TIMEOUT)
+                elif platform == "boxd":
+                    from src.infra.sandbox._adapters import BoxdSandboxAdapter as Adapter
+                    adapter = Adapter(api_key=settings.BOXD_API_KEY, org=settings.BOXD_ORG,
+                                      region=settings.BOXD_REGION, snapshot=settings.BOXD_SNAPSHOT,
+                                      name_prefix=settings.BOXD_NAME_PREFIX)
                 else:
                     continue
                 sbx = adapter.get_sandbox(sid)
@@ -142,7 +147,7 @@ async def main():
     from src.kernel.config.service import initialize_settings
     await initialize_settings()
     platform = settings.SANDBOX_PLATFORM.lower()
-    if platform not in {"e2b", "cubesandbox", "daytona"}:
+    if platform not in {"e2b", "cubesandbox", "daytona", "boxd"}:
         print("SKIP:not-supported:" + platform)
         return
     from src.infra.sandbox.session_manager import SessionSandboxManager

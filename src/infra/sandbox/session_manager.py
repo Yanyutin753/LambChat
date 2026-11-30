@@ -142,7 +142,6 @@ class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin, _BoxdMi
             region=settings.BOXD_REGION,
             snapshot=settings.BOXD_SNAPSHOT,
             name_prefix=settings.BOXD_NAME_PREFIX,
-            timeout=settings.BOXD_TIMEOUT,
         )
 
     def _sync_platform_adapters(self) -> None:

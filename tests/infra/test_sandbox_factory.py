@@ -80,7 +80,7 @@ def test_cubesandbox_config_from_settings(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_boxd_config_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("src.infra.sandbox.base.settings.SANDBOX_PLATFORM", "boxd")
-    monkeypatch.setattr("src.infra.sandbox.base.settings.BOXD_API_KEY", "bxd_test")
+    monkeypatch.setattr("src.infra.sandbox.base.settings.BOXD_API_KEY", "test-api-key")
     monkeypatch.setattr("src.infra.sandbox.base.settings.BOXD_ORG", "acme")
     monkeypatch.setattr("src.infra.sandbox.base.settings.BOXD_REGION", "fra")
     monkeypatch.setattr("src.infra.sandbox.base.settings.BOXD_SNAPSHOT", "lambchat-tools")
@@ -90,7 +90,7 @@ def test_boxd_config_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     config = get_sandbox_config_from_settings()
 
     assert config.platform == "boxd"
-    assert config.api_key == "bxd_test"
+    assert config.api_key == "test-api-key"
     assert config.org == "acme"
     assert config.region == "fra"
     assert config.snapshot == "lambchat-tools"

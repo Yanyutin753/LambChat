@@ -33,7 +33,6 @@ def _adapter():
         region=os.environ.get("BOXD_REGION", ""),
         snapshot=os.environ.get("BOXD_SNAPSHOT", ""),
         name_prefix=os.environ.get("BOXD_NAME_PREFIX", "lambchat-it"),
-        timeout=600,
     )
     # Use the values above, not the process-wide LambChat settings.
     adapter._sync_from_settings = lambda: None  # type: ignore[method-assign]

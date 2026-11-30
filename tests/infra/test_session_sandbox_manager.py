@@ -1043,7 +1043,10 @@ class _FakeBoxdAdapter:
 
         self.method_calls: list[str] = []
         self.stopped: list[str] = []
+        self.deleted: list[str] = []
         self.existing: set[str] = set()
+        self.statuses: dict[str, str] = {}
+        self.usable = True
         self._machine_cls = BoxdMachine
         self._client = SimpleNamespace(machines=SimpleNamespace())
 
@@ -1065,13 +1068,28 @@ class _FakeBoxdAdapter:
     def get_work_dir(self, _machine) -> str:
         return "/home/boxd"
 
+    ASLEEP_STATES = frozenset({"hibernated", "stopped"})
+
     def sandbox_is_running(self, _machine) -> bool:
         self.method_calls.append("sandbox_is_running")
-        return True
+        return self.usable
 
     def stop_sandbox(self, machine) -> None:
         self.method_calls.append("stop_sandbox")
         self.stopped.append(machine.machine_id)
+
+    def kill_sandbox(self, machine) -> None:
+        self.method_calls.append("kill_sandbox")
+        self.deleted.append(machine.machine_id)
+
+    def get_status(self, machine_id: str):
+        self.method_calls.append(f"get_status:{machine_id}")
+        if machine_id not in self.existing:
+            return None
+        return self.statuses.get(machine_id, "running")
+
+    def machine_for(self, machine_id: str):
+        return self._machine(machine_id)
 
 
 def _boxd_manager(
@@ -1199,7 +1217,7 @@ async def test_boxd_stop_hibernates_via_binding_when_cache_missed(
 
 
 @pytest.mark.asyncio
-async def test_boxd_bind_failure_hibernates_the_new_machine(
+async def test_boxd_bind_failure_deletes_the_unbound_new_machine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager, adapter, _synced = _boxd_manager(monkeypatch, _MemoryBindingCollection())
@@ -1210,7 +1228,8 @@ async def test_boxd_bind_failure_hibernates_the_new_machine(
     with pytest.raises(RuntimeError, match="binding changed"):
         await manager.get_or_create("session-1", "user-1")
 
-    assert adapter.stopped == ["boxd-new"]
+    assert adapter.deleted == ["boxd-new"]
+    assert adapter.stopped == []
     assert "user-1" not in manager._cache
 
 
@@ -1241,3 +1260,44 @@ def test_boxd_does_not_provision_persistent_volumes(monkeypatch: pytest.MonkeyPa
 
     with pytest.raises(RuntimeError, match="persistent volumes are not used"):
         manager._provision_cloud_storage("user-1", None)
+
+
+@pytest.mark.asyncio
+async def test_boxd_idle_stop_does_not_start_an_already_sleeping_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collection = _MemoryBindingCollection()
+    collection.doc = {
+        "user_id": "user-1",
+        "sandboxes": {"boxd": {"sandbox_id": "boxd-bound", "sandbox_state": "running"}},
+    }
+    manager, adapter, _synced = _boxd_manager(monkeypatch, collection)
+    adapter.existing.add("boxd-bound")
+    adapter.statuses["boxd-bound"] = "stopped"
+
+    assert await manager.stop("user-1") is True
+
+    assert adapter.method_calls == ["get_status:boxd-bound"]
+    assert collection.doc["sandboxes"]["boxd"]["sandbox_state"] == "paused"
+
+
+@pytest.mark.asyncio
+async def test_boxd_unusable_cached_machine_falls_back_to_the_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collection = _MemoryBindingCollection()
+    collection.doc = {
+        "user_id": "user-1",
+        "sandboxes": {"boxd": {"sandbox_id": "boxd-bound", "sandbox_state": "running"}},
+    }
+    manager, adapter, _synced = _boxd_manager(monkeypatch, collection)
+    adapter.existing.add("boxd-bound")
+    await manager.get_or_create("session-1", "user-1")
+    adapter.usable = False
+    adapter.method_calls.clear()
+
+    backend, _ = await manager.get_or_create("session-2", "user-1")
+
+    assert backend.default.id == "boxd-bound"
+    assert adapter.method_calls == ["sandbox_is_running", "get_sandbox:boxd-bound"]
+    assert "create_sandbox" not in adapter.method_calls

@@ -145,11 +145,15 @@ class _BoxdMixin:
             scoped = await self._scoped_boxd_workspace(provider_obj, session_id, user_id)
             await self._save_binding(user_id, sandbox_id, "running", is_new=True)
         except Exception as e:
+            # The new machine holds no user data yet and no binding points to it:
+            # delete it so it does not linger unbound.
             logger.error(f"[boxd] Created machine {sandbox_id} but failed to bind it: {e}")
             try:
-                await run_long_blocking_io(adapter.stop_sandbox, provider_obj)
-            except Exception:
-                pass
+                await run_long_blocking_io(adapter.kill_sandbox, provider_obj)
+            except Exception as delete_error:
+                logger.warning(
+                    f"[boxd] Could not delete unbound machine {sandbox_id}: {delete_error}"
+                )
             raise
         self._cache[user_id] = (sandbox_id, backend, provider_obj)
         self._evict_if_needed()
@@ -181,9 +185,14 @@ class _BoxdMixin:
                 binding = await self._get_binding(user_id) or {}
                 sandbox_id = binding.get("sandbox_id") if binding else None
                 if sandbox_id:
-                    provider_obj = await run_long_blocking_io(
-                        self._boxd_adapter.get_sandbox, sandbox_id
-                    )
+                    # Look up the status first: never start a stopped machine just to hibernate it.
+                    status = await run_blocking_io(self._boxd_adapter.get_status, sandbox_id)
+                    if status is None:
+                        return False
+                    if status in self._boxd_adapter.ASLEEP_STATES:
+                        await self._save_binding(user_id, sandbox_id, "paused")
+                        return True
+                    provider_obj = self._boxd_adapter.machine_for(sandbox_id)
             if not sandbox_id or provider_obj is None:
                 return False
             try:

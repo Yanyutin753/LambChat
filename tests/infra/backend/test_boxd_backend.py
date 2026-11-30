@@ -10,6 +10,7 @@ from boxd.errors import (
     AuthenticationError,
     ConflictError,
     MachineFileNotFoundError,
+    MachineIsADirectoryError,
     MachinePermissionError,
     NotFoundError,
 )
@@ -26,20 +27,26 @@ class _FakeFs:
         self.writes: list[str] = []
         self.reads: list[str] = []
         self.denied: set[str] = set()
+        self.dir_links: set[str] = set()
 
     def write(self, machine_id: str, path: str, data: bytes | str):
         if path in self.denied:
             raise MachinePermissionError(f"{path}: Permission denied")
+        if path in self.dirs:
+            raise MachineIsADirectoryError(f"{path}: Is a directory")
         self.writes.append(path)
         self.contents[path] = data.encode() if isinstance(data, str) else bytes(data)
         return SimpleNamespace(path=path, size=len(self.contents[path]), type="file")
 
     def stat(self, machine_id: str, path: str):
         if path in self.dirs:
-            return SimpleNamespace(path=path, size=4096, type="directory")
+            return SimpleNamespace(path=path, size=4096, type="directory", target_type="directory")
+        if path in self.dir_links:
+            return SimpleNamespace(path=path, size=4096, type="symlink", target_type="directory")
         if path not in self.contents:
             raise MachineFileNotFoundError(f"{path}: No such file or directory")
-        return SimpleNamespace(path=path, size=len(self.contents[path]), type="file")
+        size = len(self.contents[path])
+        return SimpleNamespace(path=path, size=size, type="file", target_type="file")
 
     def read(self, machine_id: str, path: str) -> bytes:
         self.reads.append(path)
@@ -110,9 +117,9 @@ def _backend(machines: _FakeMachines | None = None, **kwargs) -> tuple[BoxdBacke
 
 
 def _adapter(machines: _FakeMachines, **kwargs) -> BoxdSandboxAdapter:
-    adapter = BoxdSandboxAdapter(api_key="bxd_test", **kwargs)
+    adapter = BoxdSandboxAdapter(api_key="test-api-key", **kwargs)
     adapter._client = SimpleNamespace(machines=machines)
-    adapter._client_key = ("bxd_test", kwargs.get("region", ""))
+    adapter._client_key = ("test-api-key", kwargs.get("region", ""))
     # Keep the constructor values instead of reloading global settings.
     adapter._sync_from_settings = lambda: None  # type: ignore[method-assign]
     return adapter
@@ -301,7 +308,9 @@ def test_download_files_returns_exact_bytes_and_maps_errors(
     assert "/home/boxd/big" not in machines.fs.reads
 
 
-async def test_astream_file_yields_all_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_astream_file_without_async_client_reads_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def inline_io(func, *args, **kwargs):
         return func(*args)
 
@@ -312,7 +321,7 @@ async def test_astream_file_yields_all_chunks(monkeypatch: pytest.MonkeyPatch) -
     chunks = [chunk async for chunk in backend.astream_file("report.pdf")]
 
     assert b"".join(chunks) == b"%PDF-1.7 binary"
-    assert len(chunks) > 1
+    assert machines.fs.reads == ["/home/boxd/report.pdf"]
 
 
 # ── adapter: lifecycle ───────────────────────────────────────────────
@@ -415,3 +424,128 @@ def test_stop_hibernates_and_kill_deletes_by_id() -> None:
     assert ("hibernate", "machine-1") in machines.calls
     assert ("delete", "machine-1") in machines.calls
     assert adapter.sandbox_is_running(machine) is False
+
+
+# ── review fixes ─────────────────────────────────────────────────────
+
+
+def test_conflict_on_a_running_machine_is_not_retried() -> None:
+    backend, machines = _backend()
+    machines.exec_results.append(ConflictError("aborted"))
+
+    result = backend.execute("echo once")
+
+    assert result.exit_code == -1
+    assert len(machines.exec_calls) == 1
+    assert ("start", "machine-1") not in machines.calls
+
+
+def test_upload_onto_a_directory_reports_is_directory_without_starting() -> None:
+    backend, machines = _backend()
+    machines.fs.dirs.add("/home/boxd/out")
+
+    response = backend.upload_files([("/home/boxd/out", b"x")])[0]
+
+    assert response.error == "is_directory"
+    assert machines.calls == []
+
+
+def test_download_of_a_symlink_to_a_directory_reports_is_directory() -> None:
+    backend, machines = _backend()
+    machines.fs.dir_links.add("/home/boxd/link")
+
+    response = backend.download_files(["/home/boxd/link"])[0]
+
+    assert response.error == "is_directory"
+    assert machines.fs.reads == []
+
+
+class _FakeAsyncClient:
+    def __init__(self, chunks: list[bytes], *, stall_after: int | None = None) -> None:
+        self.chunks = chunks
+        self.stall_after = stall_after
+        self.stream_closed = False
+        self.client_closed = False
+        self.machines = SimpleNamespace(fs=SimpleNamespace(read_stream=self._read_stream))
+
+    async def _read_stream(self, machine_id: str, path: str):
+        try:
+            for index, chunk in enumerate(self.chunks):
+                if self.stall_after is not None and index >= self.stall_after:
+                    await asyncio.sleep(3600)
+                yield chunk
+        finally:
+            self.stream_closed = True
+
+    async def close(self) -> None:
+        self.client_closed = True
+
+
+def _streaming_backend(monkeypatch, client: _FakeAsyncClient, size: int):
+    async def inline_io(func, *args, **kwargs):
+        return func(*args)
+
+    monkeypatch.setattr(boxd_backend_module, "run_long_blocking_io", inline_io)
+    machines = _FakeMachines()
+    machines.status["machine-1"] = "running"
+    machines.fs.contents["/home/boxd/big.bin"] = b"x" * size
+    machine = BoxdMachine(
+        client=SimpleNamespace(machines=machines), machine_id="machine-1", open_async=lambda: client
+    )
+    return BoxdBackend(machine)
+
+
+async def test_astream_file_uses_the_async_client_and_closes_it(monkeypatch) -> None:
+    client = _FakeAsyncClient([b"ab", b"cd", b"ef"])
+    backend = _streaming_backend(monkeypatch, client, 6)
+
+    chunks = [chunk async for chunk in backend.astream_file("big.bin")]
+
+    assert chunks == [b"ab", b"cd", b"ef"]
+    assert client.stream_closed and client.client_closed
+
+
+async def test_cancelled_stream_closes_the_remote_stream(monkeypatch) -> None:
+    client = _FakeAsyncClient([b"ab", b"cd"], stall_after=1)
+    backend = _streaming_backend(monkeypatch, client, 4)
+    stream = backend.astream_file("big.bin")
+    first = await stream.__anext__()
+
+    pending = asyncio.ensure_future(stream.__anext__())
+    await asyncio.sleep(0.01)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    await stream.aclose()
+
+    assert first == b"ab"
+    assert client.stream_closed and client.client_closed
+
+
+async def test_stalled_stream_times_out(monkeypatch) -> None:
+    monkeypatch.setattr(boxd_backend_module, "_STREAM_CHUNK_TIMEOUT", 0.05)
+    client = _FakeAsyncClient([b"ab", b"cd"], stall_after=1)
+    backend = _streaming_backend(monkeypatch, client, 4)
+
+    with pytest.raises(TimeoutError):
+        _ = [chunk async for chunk in backend.astream_file("big.bin")]
+    assert client.stream_closed and client.client_closed
+
+
+def test_migrating_machine_counts_as_usable() -> None:
+    machines = _FakeMachines()
+    machines.status["machine-9"] = "migrating"
+    adapter = _adapter(machines)
+
+    assert adapter.get_sandbox("machine-9") is not None
+    assert machines.calls == []
+
+
+def test_get_status_never_starts_a_machine() -> None:
+    machines = _FakeMachines()
+    machines.status["machine-9"] = "stopped"
+    adapter = _adapter(machines)
+
+    assert adapter.get_status("machine-9") == "stopped"
+    assert adapter.get_status("gone") is None
+    assert machines.calls == []

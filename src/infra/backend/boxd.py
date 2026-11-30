@@ -20,9 +20,9 @@ import os
 import shlex
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from deepagents.backends.sandbox import BaseSandbox
 
@@ -51,7 +51,7 @@ from src.infra.sandbox_grep import (
 from src.kernel.config import settings
 
 if TYPE_CHECKING:
-    from boxd import Boxd
+    from boxd import AsyncBoxd, Boxd
 
 logger = get_logger(__name__)
 
@@ -63,28 +63,27 @@ _DEFAULT_TIMEOUT = 30 * 60
 BOXD_WORK_DIR = "/home/boxd"
 # Extra seconds the async lane waits beyond the command timeout before giving up.
 _ASYNC_TIMEOUT_GRACE = 30
+# A streamed download fails when no chunk arrives for this long (seconds).
+_STREAM_CHUNK_TIMEOUT = 60
 
 
 @dataclass
 class BoxdMachine:
-    """A boxd machine addressed by id, with the client that reaches it."""
+    """A boxd machine addressed by id, with the client that reaches it.
+
+    ``open_async`` builds an async client for streamed downloads; without it,
+    downloads are read in one piece.
+    """
 
     client: "Boxd"
     machine_id: str
+    open_async: Callable[[], "AsyncBoxd"] | None = field(default=None, repr=False)
 
 
 def _is_timeout_error(error: Exception) -> bool:
     if isinstance(error, TimeoutError):
         return True
     return "timed out" in str(error).lower()
-
-
-def _is_conflict_error(error: Exception) -> bool:
-    try:
-        from boxd.errors import ConflictError
-    except ImportError:  # pragma: no cover - boxd is a declared dependency
-        return False
-    return isinstance(error, ConflictError)
 
 
 class BoxdBackend(BaseSandbox):
@@ -144,6 +143,25 @@ class BoxdBackend(BaseSandbox):
         machines.start(self.id)
         machines.wait_until_ready(self.id)
 
+    def _machine_is_stopped(self, error: Exception) -> bool:
+        """Whether ``error`` came from calling a stopped machine.
+
+        Only then is it safe to start the machine and run the call again: a
+        stopped machine never ran the command. File errors and other conflicts
+        are raised as they are.
+        """
+        from boxd.errors import ConflictError, MachineAgentOutdatedError, MachineFilesystemError
+
+        if not isinstance(error, ConflictError) or isinstance(
+            error, (MachineFilesystemError, MachineAgentOutdatedError)
+        ):
+            return False
+        try:
+            status = self._machine.client.machines.get(self.id).status
+        except Exception:
+            return False
+        return str(status).lower() == "stopped"
+
     def _call(self, fn: Callable[[], _T]) -> _T:
         """Run one SDK call. A stopped machine is started once and the call retried.
 
@@ -152,7 +170,7 @@ class BoxdBackend(BaseSandbox):
         try:
             return fn()
         except Exception as error:
-            if not _is_conflict_error(error):
+            if not self._machine_is_stopped(error):
                 raise
             self._start_stopped_machine()
             return fn()
@@ -248,7 +266,8 @@ class BoxdBackend(BaseSandbox):
     def _file_size(self, path: str) -> int | None:
         fs = self._machine.client.machines.fs
         entry = self._call(lambda: fs.stat(self.id, path))
-        if getattr(entry, "type", "file") == "directory":
+        # target_type follows symlinks: a link to a directory is a directory.
+        if (getattr(entry, "target_type", None) or getattr(entry, "type", "file")) == "directory":
             raise IsADirectoryError(path)
         size = getattr(entry, "size", None)
         return int(size) if size is not None else None
@@ -308,23 +327,39 @@ class BoxdBackend(BaseSandbox):
         return await run_long_blocking_io(self.download_files, paths)
 
     async def astream_file(self, path: str) -> AsyncGenerator[bytes, None]:
-        """Stream a file out of the machine in chunks (workspace preview downloads)."""
+        """Stream a file out of the machine in chunks (workspace preview downloads).
+
+        Uses the async client, so a cancelled download closes its stream at once.
+        """
         from src.infra.sandbox.file_stream import bounded_async_chunks
 
         resolved = self._resolve_path(path)
         size = await run_long_blocking_io(self._file_size, resolved)
-        fs = self._machine.client.machines.fs
-        reader = iter(fs.read_stream(self.id, resolved))
-
-        async def _chunks() -> AsyncGenerator[bytes, None]:
-            try:
-                while (chunk := await run_long_blocking_io(next, reader, None)) is not None:
-                    yield chunk
-            finally:
-                close = getattr(reader, "close", None)
-                if close is not None:
-                    await run_long_blocking_io(close)
-
-        async with aclosing(bounded_async_chunks(_chunks(), size)) as stream:
+        async with aclosing(bounded_async_chunks(self._aiter_file_bytes(resolved), size)) as stream:
             async for chunk in stream:
                 yield chunk
+
+    async def _aiter_file_bytes(self, path: str) -> AsyncGenerator[bytes, None]:
+        open_async = self._machine.open_async
+        if open_async is None:
+            fs = self._machine.client.machines.fs
+            data = await run_long_blocking_io(self._call, partial(fs.read, self.id, path))
+            for start in range(0, len(data), 256 * 1024):
+                yield bytes(data[start : start + 256 * 1024])
+            return
+        client = open_async()
+        try:
+            # read_stream is an async generator, so it can be closed early.
+            chunks = cast(
+                AsyncGenerator[bytes, None], client.machines.fs.read_stream(self.id, path)
+            )
+            async with aclosing(chunks):
+                iterator = aiter(chunks)
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(anext(iterator), _STREAM_CHUNK_TIMEOUT)
+                    except StopAsyncIteration:
+                        return
+                    yield chunk
+        finally:
+            await client.close()
