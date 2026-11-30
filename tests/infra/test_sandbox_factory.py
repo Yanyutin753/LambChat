@@ -76,3 +76,40 @@ def test_cubesandbox_config_from_settings(monkeypatch: pytest.MonkeyPatch) -> No
     assert config.request_timeout == 180
     assert config.auto_pause is True
     assert config.auto_resume is True
+
+
+def test_boxd_config_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("src.infra.sandbox.base.settings.SANDBOX_PLATFORM", "boxd")
+    monkeypatch.setattr("src.infra.sandbox.base.settings.BOXD_API_KEY", "bxd_test")
+    monkeypatch.setattr("src.infra.sandbox.base.settings.BOXD_ORG", "acme")
+    monkeypatch.setattr("src.infra.sandbox.base.settings.BOXD_REGION", "fra")
+    monkeypatch.setattr("src.infra.sandbox.base.settings.BOXD_SNAPSHOT", "lambchat-tools")
+    monkeypatch.setattr("src.infra.sandbox.base.settings.BOXD_NAME_PREFIX", "lc")
+    monkeypatch.setattr("src.infra.sandbox.base.settings.BOXD_TIMEOUT", 600)
+
+    config = get_sandbox_config_from_settings()
+
+    assert config.platform == "boxd"
+    assert config.api_key == "bxd_test"
+    assert config.org == "acme"
+    assert config.region == "fra"
+    assert config.snapshot == "lambchat-tools"
+    assert config.name_prefix == "lc"
+    assert config.timeout == 600
+
+
+@pytest.mark.asyncio
+async def test_close_sandbox_deletes_boxd_machine_by_id() -> None:
+    from types import SimpleNamespace
+
+    from src.infra.backend.boxd import BoxdMachine
+
+    deleted: list[str] = []
+    client = SimpleNamespace(machines=SimpleNamespace(delete=deleted.append))
+    SandboxFactory._sandbox_registry["machine-1"] = (
+        object(),
+        BoxdMachine(client=client, machine_id="machine-1"),
+    )
+
+    assert await SandboxFactory.close_sandbox("machine-1") is True
+    assert deleted == ["machine-1"]

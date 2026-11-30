@@ -3707,6 +3707,12 @@
     "CHECKPOINT_PG_POOL_MIN_SIZE": "チェックポイントPostgreSQL接続プール最小サイズ",
     "CHECKPOINT_PG_PORT": "チェックポイント保存用PostgreSQLポート",
     "CHECKPOINT_PG_USER": "チェックポイント保存用PostgreSQLユーザー名。空の場合はPOSTGRES_USERを使用。",
+    "BOXD_API_KEY": "boxd API キー（`boxd auth keys create` で作成）",
+    "BOXD_ORG": "新しいマシンを作成する boxd 組織（空の場合は API キーの組織）",
+    "BOXD_REGION": "新しいマシンの boxd リージョン（例: fra、nyc。空の場合はデフォルト）",
+    "BOXD_SNAPSHOT": "任意: マシン作成に使う boxd スナップショット（準備済みのワークスペース）",
+    "BOXD_NAME_PREFIX": "boxd マシン名のプレフィックス",
+    "BOXD_TIMEOUT": "boxd コマンドのデフォルトタイムアウト（秒）",
     "CUBE_API_URL": "CubeSandbox API URL、例：http://127.0.0.1:13000",
     "CUBE_AUTO_PAUSE": "タイムアウト時にCubeSandboxサンドボックスを破棄せず一時停止する",
     "CUBE_AUTO_RESUME": "次回接続時に一時停止中のCubeSandboxサンドボックスを自動的に再開する",
@@ -4507,6 +4513,7 @@
     "title": "スキル"
   },
   "subcategories": {
+    "boxd": "boxd",
     "code": "コードインタプリタ",
     "cubesandbox": "Cube サンドボックス",
     "extraction": "セッション抽出",

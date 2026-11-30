@@ -293,9 +293,10 @@ class GuardedSandboxBackend(BaseSandbox):
 
 
 def guard_cloud_backend(backend, *, user_id: str, session_id: str):
+    from src.infra.backend.boxd import BoxdBackend
     from src.infra.backend.daytona import DaytonaBackend
     from src.infra.backend.e2b import E2BBackend
 
-    if isinstance(backend, (E2BBackend, DaytonaBackend)):
+    if isinstance(backend, (E2BBackend, DaytonaBackend, BoxdBackend)):
         return GuardedSandboxBackend(backend, user_id=user_id, session_id=session_id)
     return backend

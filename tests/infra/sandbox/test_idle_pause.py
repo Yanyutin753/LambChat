@@ -305,3 +305,13 @@ async def test_lease_impl_fails_open_on_redis_error(
 
     monkeypatch.setattr(redis_module, "get_redis_client", broken_client)
     assert await _has_browse_lease_impl("user-1") is True
+
+
+async def test_boxd_platform_hibernates_when_idle(
+    monkeypatch: pytest.MonkeyPatch, e2b_env: _FakeManager
+) -> None:
+    monkeypatch.setattr(settings, "SANDBOX_PLATFORM", "boxd")
+    _patch_active_count(monkeypatch, [])
+
+    assert await maybe_pause_user_sandbox("user-1") is True
+    assert e2b_env.stopped == ["user-1"]

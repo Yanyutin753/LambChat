@@ -3707,6 +3707,12 @@
     "CHECKPOINT_PG_POOL_MIN_SIZE": "Checkpoint PostgreSQL connection pool minimum size",
     "CHECKPOINT_PG_PORT": "PostgreSQL port for checkpoint storage",
     "CHECKPOINT_PG_USER": "PostgreSQL username for checkpoint storage. Leave empty to use POSTGRES_USER.",
+    "BOXD_API_KEY": "boxd API key (create one with `boxd auth keys create`)",
+    "BOXD_ORG": "boxd organization for new machines (empty uses the API key's organization)",
+    "BOXD_REGION": "boxd region for new machines, for example fra or nyc (empty uses the default)",
+    "BOXD_SNAPSHOT": "Optional boxd snapshot to create machines from (a prepared workspace)",
+    "BOXD_NAME_PREFIX": "Name prefix for boxd machines",
+    "BOXD_TIMEOUT": "Default boxd command timeout in seconds",
     "CUBE_API_URL": "CubeSandbox API URL, for example http://127.0.0.1:13000",
     "CUBE_AUTO_PAUSE": "Automatically pause CubeSandbox sandboxes on timeout instead of destroying them",
     "CUBE_AUTO_RESUME": "Automatically resume paused CubeSandbox sandboxes on next connect",
@@ -4507,6 +4513,7 @@
     "title": "Skills"
   },
   "subcategories": {
+    "boxd": "boxd",
     "code": "Code Interpreter",
     "cubesandbox": "Cube Sandbox",
     "extraction": "Session Extraction",

@@ -1,6 +1,6 @@
 # Sandbox Configuration
 
-Code sandbox settings for secure remote code execution. Supports Daytona, E2B, and CubeSandbox platforms.
+Code sandbox settings for secure remote code execution. Supports Daytona, E2B, CubeSandbox, and boxd platforms.
 
 ## Chat folders and project workspaces
 
@@ -19,7 +19,7 @@ Chats sharing a folder see each other's file changes and can conflict when editi
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `ENABLE_SANDBOX` | `false` | Enable sandbox execution. |
-| `SANDBOX_PLATFORM` | `daytona` | Sandbox platform: `daytona`, `e2b`, or `cubesandbox`. |
+| `SANDBOX_PLATFORM` | `daytona` | Sandbox platform: `daytona`, `e2b`, `cubesandbox`, or `boxd`. |
 | `SANDBOX_GREP_TIMEOUT` | `30` | Sandbox grep command timeout in seconds. |
 
 ## Daytona
@@ -117,6 +117,33 @@ Useful checks:
 - A user should normally have only one healthy `running` sandbox.
 - If a sandbox is listed as `running` but command execution returns 504, kill it from CubeSandbox or let LambChat replace it on the next sandbox initialization.
 
+## boxd
+
+[boxd](https://boxd.sh/?ref=LambChat) runs each user's workspace on a boxd machine: a KVM microVM with a persistent disk. LambChat creates one machine per user on first use, stores its id in `sandboxes.boxd`, and reuses it across chats and sessions.
+
+| Variable | Default | Sensitive | Description |
+|----------|---------|-----------|-------------|
+| `BOXD_API_KEY` | _(empty)_ | Yes | boxd API key. Required when `SANDBOX_PLATFORM=boxd`. |
+| `BOXD_ORG` | _(empty)_ | No | Organization for new machines. Empty uses the API key's organization. |
+| `BOXD_REGION` | _(empty)_ | No | Region for new machines, for example `fra` or `nyc`. Empty uses the default region. |
+| `BOXD_SNAPSHOT` | _(empty)_ | No | Optional snapshot to create machines from, for a workspace with your tools preinstalled. |
+| `BOXD_NAME_PREFIX` | `lambchat` | No | Machine name prefix. Machines are named `<prefix>-<random>`. |
+| `BOXD_TIMEOUT` | `1800` | No | Default command timeout in seconds. A tool call can pass its own timeout. |
+
+Create an API key with the boxd CLI:
+
+```bash
+boxd auth keys create lambchat --org <your-org>
+```
+
+### Lifecycle behavior
+
+- Machines are created with `isolated` on. They run model-driven code, so they never join your organization's private network.
+- Each chat works in `/home/boxd/sessions/<session>`. Commands run under `bash` as the `boxd` user. The user's sandbox environment variables are sent with every command and are not stored on the machine.
+- With `SANDBOX_PAUSE_WHEN_IDLE=true`, LambChat hibernates the machine when no run needs it. The next command wakes it with its files and running processes intact. A stopped machine is started on next use.
+- If a bound machine was deleted outside LambChat, the binding is kept and the workspace reports it as unavailable instead of creating an empty one.
+- LambChat does not delete a user's machine. Delete machines you no longer need from the boxd console or CLI.
+
 ## Examples
 
 ### Daytona (Self-hosted)
@@ -153,6 +180,16 @@ CUBE_TIMEOUT=3600
 CUBE_REQUEST_TIMEOUT=120
 CUBE_AUTO_PAUSE=true
 CUBE_AUTO_RESUME=true
+```
+
+### boxd (Cloud)
+
+```bash
+ENABLE_SANDBOX=true
+SANDBOX_PLATFORM=boxd
+BOXD_API_KEY=your_boxd_api_key
+BOXD_REGION=fra
+BOXD_TIMEOUT=1800
 ```
 
 ::: info

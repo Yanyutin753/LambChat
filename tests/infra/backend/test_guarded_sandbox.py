@@ -352,3 +352,17 @@ async def test_failed_cloud_upload_removes_only_its_staging_file(tmp_path):
     assert result.error
     assert target.read_text() == "original"
     assert list(tmp_path.glob(".lambchat-cloud-*")) == [keep]
+
+
+def test_boxd_backend_is_guarded_like_other_cloud_backends():
+    from types import SimpleNamespace
+
+    from src.infra.backend.boxd import BoxdBackend, BoxdMachine
+    from src.infra.backend.guarded_sandbox import GuardedSandboxBackend, guard_cloud_backend
+
+    backend = BoxdBackend(BoxdMachine(client=SimpleNamespace(), machine_id="machine-1"))
+
+    guarded = guard_cloud_backend(backend, user_id="user-1", session_id="session-1")
+
+    assert isinstance(guarded, GuardedSandboxBackend)
+    assert guarded.id == "machine-1"

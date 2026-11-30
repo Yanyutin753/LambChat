@@ -3707,6 +3707,12 @@
     "CHECKPOINT_PG_POOL_MIN_SIZE": "Минимальный размер пула подключений PostgreSQL для контрольных точек",
     "CHECKPOINT_PG_PORT": "Порт PostgreSQL для хранения контрольных точек",
     "CHECKPOINT_PG_USER": "Имя пользователя PostgreSQL для хранения контрольных точек. Оставьте пустым для использования POSTGRES_USER.",
+    "BOXD_API_KEY": "API-ключ boxd (создайте командой `boxd auth keys create`)",
+    "BOXD_ORG": "Организация boxd для новых машин (пусто: организация API-ключа)",
+    "BOXD_REGION": "Регион boxd для новых машин, например fra или nyc (пусто: по умолчанию)",
+    "BOXD_SNAPSHOT": "Необязательно: снимок boxd, из которого создаются машины (подготовленное рабочее окружение)",
+    "BOXD_NAME_PREFIX": "Префикс имени машин boxd",
+    "BOXD_TIMEOUT": "Таймаут команды boxd по умолчанию в секундах",
     "CUBE_API_URL": "CubeSandbox API URL, например http://127.0.0.1:13000",
     "CUBE_AUTO_PAUSE": "Автоматически приостанавливать песочницы CubeSandbox по таймауту вместо их уничтожения",
     "CUBE_AUTO_RESUME": "Автоматически возобновлять приостановленные песочницы CubeSandbox при следующем подключении",
@@ -4507,6 +4513,7 @@
     "title": "Навыки"
   },
   "subcategories": {
+    "boxd": "boxd",
     "code": "Интерпретатор кода",
     "cubesandbox": "Песочница Cube",
     "extraction": "Извлечение сессий",

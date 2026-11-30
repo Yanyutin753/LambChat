@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from src.infra.async_utils import run_blocking_io
 from src.infra.logging import get_logger
@@ -30,7 +30,7 @@ logger = get_logger(__name__)
 class SandboxConfig:
     """Sandbox 配置基类"""
 
-    platform: str  # "daytona" | "e2b"
+    platform: str  # "daytona" | "e2b" | "cubesandbox" | "boxd"
     ttl_seconds: int = 1800
 
 
@@ -69,6 +69,19 @@ class CubeSandboxConfig(SandboxConfig):
     request_timeout: float = 120.0
     auto_pause: bool = True
     auto_resume: bool = True
+
+
+@dataclass
+class BoxdConfig(SandboxConfig):
+    """boxd 配置"""
+
+    platform: str = field(default="boxd", init=False)
+    api_key: str = ""
+    org: str = ""
+    region: str = ""
+    snapshot: str = ""
+    name_prefix: str = "lambchat"
+    timeout: int = 1800
 
 
 # =============================================================================
@@ -226,6 +239,9 @@ class SandboxFactory:
                     elif "e2b" in module_name:
                         # E2B: sandbox.kill()
                         provider_obj.kill()
+                    elif "boxd" in module_name:
+                        # boxd: delete the machine by id
+                        provider_obj.client.machines.delete(provider_obj.machine_id)
                     else:
                         logger.warning(f"Unknown provider type: {module_name}")
 
@@ -393,6 +409,26 @@ class SandboxFactory:
                 config.timeout,
             )
             return backend
+        elif config.platform == "boxd":
+            if not isinstance(config, BoxdConfig):
+                raise ValueError("Invalid config type for boxd platform")
+            from src.infra.backend.boxd import BoxdBackend, BoxdMachine
+            from src.infra.sandbox._adapters import BoxdSandboxAdapter
+
+            adapter = BoxdSandboxAdapter(
+                api_key=config.api_key,
+                org=config.org,
+                region=config.region,
+                snapshot=config.snapshot,
+                name_prefix=config.name_prefix,
+                timeout=config.timeout,
+            )
+            created, _work_dir = adapter.create_sandbox()
+            machine = cast(BoxdMachine, created)
+            boxd_backend = BoxdBackend(machine=machine, timeout=config.timeout)
+            cls._sandbox_registry[machine.machine_id] = (boxd_backend, machine)
+            logger.info("Created boxd machine: %s", machine.machine_id)
+            return boxd_backend
         else:
             raise ValueError(f"Unknown sandbox platform: {config.platform}")
 
@@ -431,6 +467,16 @@ def get_sandbox_config_from_settings() -> SandboxConfig:
             request_timeout=getattr(settings, "CUBE_REQUEST_TIMEOUT", 120.0),
             auto_pause=getattr(settings, "CUBE_AUTO_PAUSE", True),
             auto_resume=getattr(settings, "CUBE_AUTO_RESUME", True),
+        )
+    elif platform == "boxd":
+        return BoxdConfig(
+            api_key=getattr(settings, "BOXD_API_KEY", ""),
+            org=getattr(settings, "BOXD_ORG", ""),
+            region=getattr(settings, "BOXD_REGION", ""),
+            snapshot=getattr(settings, "BOXD_SNAPSHOT", ""),
+            name_prefix=getattr(settings, "BOXD_NAME_PREFIX", "lambchat"),
+            timeout=getattr(settings, "BOXD_TIMEOUT", 1800),
+            ttl_seconds=getattr(settings, "SANDBOX_TTL_SECONDS", 3600),
         )
     else:
         raise ValueError(f"Unsupported sandbox platform: {platform}")
