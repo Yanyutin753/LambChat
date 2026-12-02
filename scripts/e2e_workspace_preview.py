@@ -90,7 +90,9 @@ async def run(args) -> None:
     from src.kernel.config.service import initialize_settings
 
     await initialize_settings()
-    assert settings.SANDBOX_PLATFORM in {"cubesandbox", "e2b", "daytona"}, "cloud platform required"
+    assert settings.SANDBOX_PLATFORM in {"cubesandbox", "e2b", "daytona", "boxd"}, (
+        "cloud platform required"
+    )
     token = os.environ["E2E_WORKSPACE_TOKEN"]
     headers = {"Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(base_url=args.server, headers=headers, timeout=60) as client:

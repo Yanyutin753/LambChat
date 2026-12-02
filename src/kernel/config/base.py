@@ -233,6 +233,13 @@ class Settings(BaseSettings):
     MEMORY_MONITOR_TOP_STATS_LIMIT: int = 8
     MEMORY_MONITOR_GC_OBJECT_LIMIT: int = 10
     MEMORY_MONITOR_HEAVY_DIAGNOSTICS: bool = False
+    # 重诊断关闭时，增长告警自动开一段 tracemalloc 窗口取证（只追踪窗口内的新分配，
+    # 到期或拿到增长证据即关，并按冷却期限制开启频率；#1217/#1244 的 OOM 前取证）
+    MEMORY_MONITOR_REACTIVE_DIAGNOSTICS: bool = True
+    MEMORY_MONITOR_REACTIVE_WINDOW_SECONDS: float = 900.0
+    MEMORY_MONITOR_REACTIVE_COOLDOWN_SECONDS: float = 3600.0
+    # 进程空闲且 RSS 高于窗口起点时，让 glibc 把空闲堆页还给系统（#1187 RSS 不回落）
+    MEMORY_MONITOR_IDLE_TRIM: bool = True
 
     # Long-term Storage Settings
     ENABLE_POSTGRES_STORAGE: bool = False
@@ -264,7 +271,7 @@ class Settings(BaseSettings):
     SANDBOX_PLATFORM: str = "daytona"
     # Opt in only after verifying the provider's mounted filesystem semantics.
     SANDBOX_PERSISTENT_VOLUME_PLATFORMS: str = ""
-    # 对话轮终态后无进行中对话需要沙箱时自动暂停云端沙箱（e2b/cubesandbox）
+    # 对话轮终态后无进行中对话需要沙箱时自动暂停云端沙箱（e2b/cubesandbox/boxd）
     SANDBOX_PAUSE_WHEN_IDLE: bool = True
     SANDBOX_LOCAL_ACK_TIMEOUT: int = 30  # 本地沙箱 daemon ACK 超时（秒）
     SANDBOX_LOCAL_EXEC_TIMEOUT: int = 120  # 本地沙箱执行总超时（秒）
@@ -304,6 +311,14 @@ class Settings(BaseSettings):
     CUBE_REQUEST_TIMEOUT: float = 120.0
     CUBE_AUTO_PAUSE: bool = True
     CUBE_AUTO_RESUME: bool = True
+
+    # boxd Settings
+    BOXD_API_KEY: str = ""
+    BOXD_ORG: str = ""
+    BOXD_REGION: str = ""
+    BOXD_SNAPSHOT: str = ""
+    BOXD_NAME_PREFIX: str = "lambchat"
+    BOXD_TIMEOUT: int = 1800
 
     # Skills Settings
     ENABLE_SKILLS: bool = True

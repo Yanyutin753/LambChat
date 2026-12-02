@@ -136,7 +136,7 @@ These shared sessions show the kind of end-to-end work your agent does — each 
 
 - **System and user MCP servers** — connect the tools you already use, with encrypted secrets at rest, dynamic tool caching, SSE/HTTP transports, import/export, and tool-level access control.
 - **Rich web search** with domain filtering, time range, region support, and content size control.
-- **Sandboxed execution** in Daytona, E2B, or CubeSandbox — or a local sandbox daemon for desktop clients — so the agent can write and run real code safely.
+- **Sandboxed execution** in Daytona, E2B, CubeSandbox, or [boxd](https://boxd.sh/?ref=LambChat) — or a local sandbox daemon for desktop clients — so the agent can write and run real code safely.
 - **Built-in tools** for file reveal, project reveal, upload URLs, env vars, audio transcription, persona presets, and more.
 
 </details>
@@ -279,7 +279,7 @@ TASK_BACKEND=arq  # local or arq
 | Database | MongoDB connection, optional PostgreSQL |
 | Storage | Persistent storage, S3/OSS/MinIO/COS |
 | Security | Encryption and security policies |
-| Sandbox | Code sandbox settings for Daytona, E2B, and CubeSandbox |
+| Sandbox | Code sandbox settings for Daytona, E2B, CubeSandbox, and boxd |
 | Skills | Skill system configuration |
 | Tools | Tool system settings |
 | Tracing | LangSmith and tracing |

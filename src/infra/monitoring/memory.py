@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import gc
 import os
 import tracemalloc
 from collections import Counter, deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,10 @@ logger = get_logger(__name__)
 
 _BLOCKING_SAMPLE_TIMEOUT_SECONDS = 10.0
 _ALERT_AGGREGATION_WINDOW_SECONDS = 24 * 3600.0
+_IDLE_TRIM_COOLDOWN_SECONDS = 600.0
+_IDLE_TRIM_MAX_COOLDOWN_SECONDS = 3600.0
+# A trim that frees less than this share of RSS is not worth repeating soon.
+_IDLE_TRIM_MIN_GAIN = 0.02
 
 
 def _cgroup_memory() -> dict[str, int]:
@@ -54,12 +59,24 @@ def _memory_pressure(sample: dict[str, Any]) -> bool:
     )
 
 
+def _load_malloc_trim():
+    """glibc's ``malloc_trim``, or None where there is no such call (musl, macOS, Windows)."""
+    try:
+        return ctypes.CDLL("libc.so.6").malloc_trim
+    except (OSError, AttributeError):
+        return None
+
+
 def _format_trace_location(trace: tracemalloc.Frame) -> str:
     return f"{trace.filename}:{trace.lineno}"
 
 
 def _format_bytes_as_mb(value: int) -> str:
     return f"{round(value / 1024 / 1024, 2)}MB"
+
+
+def _optional_summary(label: str, summary: str | None) -> str:
+    return f" {label}={summary}" if summary else ""
 
 
 class MemoryMonitor:
@@ -134,6 +151,16 @@ class MemoryMonitor:
         self._last_alert_at: datetime | None = None
         self._alert_timestamps: deque[datetime] = deque()
         self._last_error: str | None = None
+        self._last_alert_rss: int | None = None
+        self.reactive_diagnostics_enabled = settings.MEMORY_MONITOR_REACTIVE_DIAGNOSTICS
+        self.reactive_window_seconds = settings.MEMORY_MONITOR_REACTIVE_WINDOW_SECONDS
+        self.reactive_cooldown_seconds = settings.MEMORY_MONITOR_REACTIVE_COOLDOWN_SECONDS
+        self._reactive: dict[str, Any] | None = None
+        self._reactive_not_before: datetime | None = None
+        self._reactive_started_tracemalloc = False
+        self.idle_trim_enabled = settings.MEMORY_MONITOR_IDLE_TRIM
+        self._idle_trim_at: datetime | None = None
+        self._idle_trim_cooldown = _IDLE_TRIM_COOLDOWN_SECONDS
 
     async def _run_monitor_blocking(
         self, func, *, timeout: float = _BLOCKING_SAMPLE_TIMEOUT_SECONDS
@@ -179,6 +206,14 @@ class MemoryMonitor:
         if self._started_tracemalloc and tracemalloc.is_tracing():
             tracemalloc.stop()
             self._started_tracemalloc = False
+        if self._reactive is not None:
+            self._reactive = None
+            self._stop_reactive_tracemalloc()
+
+    def _stop_reactive_tracemalloc(self) -> None:
+        if self._reactive_started_tracemalloc and tracemalloc.is_tracing():
+            tracemalloc.stop()
+        self._reactive_started_tracemalloc = False
 
     async def _run_loop(self) -> None:
         if not self._history:
@@ -210,11 +245,13 @@ class MemoryMonitor:
             sample.setdefault("timestamp", utc_now())
             self._history.append(sample)
 
-            if self._is_suspicious_growth(sample["timestamp"]) or _memory_pressure(sample):
+            pressure = _memory_pressure(sample)
+            if self._is_suspicious_growth(sample["timestamp"]) or pressure:
                 now = sample["timestamp"]
-                if self._should_emit_alert(now):
+                if self._should_emit_alert(now, rss=sample["rss_bytes"], pressure=pressure):
                     emitted_alert = True
                     self._last_alert = None
+                    self._last_alert_rss = int(sample["rss_bytes"])
                     if self.heavy_diagnostics_enabled:
                         try:
                             self._last_alert = await self._run_monitor_blocking(
@@ -236,7 +273,7 @@ class MemoryMonitor:
                         f"rss={_format_bytes_as_mb(sample['rss_bytes'])}",
                         f"growth={_format_bytes_as_mb(self._growth_bytes())}",
                         f"alerts_24h={self._count_recent_alerts(now)}",
-                        f"memory_pressure={_memory_pressure(sample)}",
+                        f"memory_pressure={pressure}",
                         f"memory_current_bytes={sample.get('memory_current_bytes')}",
                         f"memory_limit_bytes={sample.get('memory_limit_bytes')}",
                         f"active_runs={sample.get('active_runs')}",
@@ -255,6 +292,8 @@ class MemoryMonitor:
                         "[MemoryMonitor] suspicious memory growth detected %s",
                         " ".join(alert_parts),
                     )
+            await self._advance_reactive_trace_locked(sample, emitted_alert)
+            await self._maybe_trim_idle_heap_locked(sample)
             distributed_snapshot = await self._build_distributed_snapshot_locked()
 
         await self._publish_distributed_snapshot(distributed_snapshot)
@@ -321,6 +360,7 @@ class MemoryMonitor:
             self._history = deque([sample], maxlen=max(1, self.history_limit))
             self._last_alert = None
             self._last_alert_at = None
+            self._last_alert_rss = None
             self._alert_timestamps.clear()
             distributed_snapshot = await self._build_distributed_snapshot_locked()
 
@@ -359,11 +399,13 @@ class MemoryMonitor:
         if self._baseline_snapshot is None or not tracemalloc.is_tracing():
             return []
 
-        snapshot = tracemalloc.take_snapshot()
-        growth_stats = snapshot.compare_to(self._baseline_snapshot, "lineno")
-        rows: list[dict[str, Any]] = []
+        return self._growth_rows(self._baseline_snapshot, tracemalloc.take_snapshot())
 
-        for stat in growth_stats:
+    def _growth_rows(
+        self, baseline: "tracemalloc.Snapshot | None", snapshot: "tracemalloc.Snapshot"
+    ) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for stat in snapshot.compare_to(baseline, "lineno"):  # type: ignore[arg-type]
             if stat.size_diff <= 0:
                 continue
             rows.append(
@@ -382,7 +424,9 @@ class MemoryMonitor:
         if not tracemalloc.is_tracing():
             return []
 
-        snapshot = tracemalloc.take_snapshot()
+        return self._allocation_rows(tracemalloc.take_snapshot())
+
+    def _allocation_rows(self, snapshot: "tracemalloc.Snapshot") -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
 
         for stat in snapshot.statistics("lineno")[: self.top_stats_limit]:
@@ -421,11 +465,137 @@ class MemoryMonitor:
         # A small GC dip must not erase a sustained rise near the window's high-water mark.
         return max(rss_series) - rss_series[-1] <= self.leak_threshold_bytes / 4
 
-    def _should_emit_alert(self, now: datetime) -> bool:
+    async def _maybe_trim_idle_heap_locked(self, sample: dict[str, Any]) -> None:
+        """Hand free heap pages back to the OS once a peak is over.
+
+        CPython and glibc keep freed memory for reuse, so RSS ratchets up with
+        every peak and never falls back while idle (#1187). glibc can at least
+        return the pages that are free right now; the log line shows what that
+        was worth on this workload, and a useless trim halves the frequency.
+        """
+        if not self.idle_trim_enabled or len(self._history) < self.min_samples_for_alert:
+            return
+        now = sample["timestamp"]
+        if (
+            self._idle_trim_at is not None
+            and (now - self._idle_trim_at).total_seconds() < self._idle_trim_cooldown
+        ):
+            return
+        if sample.get("active_runs") != 0 or sample.get("queued_runs") != 0:
+            return
+        if sample["rss_bytes"] - self._history[0]["rss_bytes"] < self.leak_threshold_bytes:
+            return
+        trim = _load_malloc_trim()
+        if trim is None:
+            self.idle_trim_enabled = False
+            return
+        before = int(sample["rss_bytes"])
+        await self._run_monitor_blocking(lambda: trim(0))
+        self._idle_trim_at = now
+        after = self._current_rss()
+        gain = (before - after) / before if after is not None and before else 0.0
+        if gain >= _IDLE_TRIM_MIN_GAIN:
+            self._idle_trim_cooldown = _IDLE_TRIM_COOLDOWN_SECONDS
+        else:
+            self._idle_trim_cooldown = min(
+                self._idle_trim_cooldown * 2, _IDLE_TRIM_MAX_COOLDOWN_SECONDS
+            )
+        logger.info(
+            "[MemoryMonitor] idle heap trim rss_before=%s rss_after=%s next_in=%ss",
+            _format_bytes_as_mb(before),
+            _format_bytes_as_mb(after) if after is not None else "unknown",
+            int(self._idle_trim_cooldown),
+        )
+
+    def _current_rss(self) -> int | None:
+        if self._process is None:
+            return None
+        try:
+            return int(self._process.memory_info().rss)
+        except Exception:
+            return None
+
+    def _should_emit_alert(
+        self, now: datetime, *, rss: int | None = None, pressure: bool = False
+    ) -> bool:
         if self._last_alert_at is None:
             return True
-        elapsed = (now - self._last_alert_at).total_seconds()
-        return elapsed >= self.alert_cooldown_seconds
+        if (now - self._last_alert_at).total_seconds() < self.alert_cooldown_seconds:
+            return False
+        if pressure:
+            # Pressure is about the distance to the limit, not about new growth.
+            return True
+        # An idle high-water mark is not new growth: without this guard a plateau
+        # re-alerted at every cooldown until the window slid past it (#1217 noise).
+        if rss is None or self._last_alert_rss is None:
+            return True
+        return rss - self._last_alert_rss >= self.leak_threshold_bytes / 4
+
+    async def _advance_reactive_trace_locked(
+        self, sample: dict[str, Any], emitted_alert: bool
+    ) -> None:
+        """Trace allocations for a bounded window opened by a growth alert.
+
+        Heavy diagnostics stay off in production because tracing every
+        allocation is costly, which left OOM kills with no evidence of what grew
+        (#1217, #1244). Only allocations made inside the window are traced, and
+        the window ends as soon as the next alert shows what grew.
+        """
+        if self.heavy_diagnostics_enabled or not self.reactive_diagnostics_enabled:
+            return
+        now = sample["timestamp"]
+        state = self._reactive
+        if state is None:
+            if (
+                not emitted_alert
+                or _memory_pressure(sample)
+                or (self._reactive_not_before is not None and now < self._reactive_not_before)
+            ):
+                # Never add tracing overhead to a process already near its limit.
+                return
+            if not tracemalloc.is_tracing():
+                tracemalloc.start(self.traceback_limit)
+                self._reactive_started_tracemalloc = True
+            state = {
+                "started_at": now,
+                "baseline": await self._run_monitor_blocking(tracemalloc.take_snapshot),
+                "growth_captured": False,
+            }
+            self._reactive = state
+            logger.info(
+                "[MemoryMonitor] reactive trace window opened for %ss",
+                int(self.reactive_window_seconds),
+            )
+            return
+
+        traced_seconds = (now - state["started_at"]).total_seconds()
+        # One full interval of traced allocations makes the comparison meaningful.
+        capture = emitted_alert and traced_seconds >= self.interval_seconds
+        expired = traced_seconds >= self.reactive_window_seconds
+        if not capture and not expired:
+            return
+        snapshot = await self._run_monitor_blocking(tracemalloc.take_snapshot)
+        report: dict[str, Any] = {
+            "captured_at": now.isoformat(),
+            "heavy_diagnostics_enabled": False,
+            "reason": "reactive_trace",
+            "top_growth": self._growth_rows(state["baseline"], snapshot),
+            "top_allocations": self._allocation_rows(snapshot),
+            "top_object_types": await self._run_monitor_blocking(self._build_object_type_stats),
+        }
+        self._reactive = None
+        self._reactive_not_before = now + timedelta(seconds=self.reactive_cooldown_seconds)
+        self._stop_reactive_tracemalloc()
+        if report["top_growth"]:
+            self._last_alert = report
+        logger.warning(
+            "[MemoryMonitor] reactive trace window closed%s traced_seconds=%s%s%s%s",
+            "" if report["top_growth"] else " (no further growth)",
+            int(traced_seconds),
+            _optional_summary("top_growth", self._format_growth_summary(report)),
+            _optional_summary("top_allocations", self._format_allocation_summary(report)),
+            _optional_summary("top_objects", self._format_object_summary(report)),
+        )
 
     def _count_recent_alerts(self, now: datetime) -> int:
         """滚动 24h 窗口内的报警次数（丢弃窗口外记录，哨兵自身可对账）。"""
@@ -492,6 +662,7 @@ class MemoryMonitor:
             "suspected_leak": self._is_suspicious_growth(latest["timestamp"]),
             "alerts_24h": self._count_recent_alerts(latest["timestamp"]),
             "heavy_diagnostics_enabled": self.heavy_diagnostics_enabled,
+            "reactive_tracing": self._reactive is not None,
             "tracemalloc_tracing": tracemalloc.is_tracing(),
             "sample_interval_seconds": self.interval_seconds,
             "baseline_reset_at": self._baseline_reset_at,

@@ -424,3 +424,21 @@ async def test_dispatch_rechecks_conversation_head_after_claim(worker_module):
     assert not await worker._process("second", worker._chat_key(message("second")))
     assert seen == []
     assert "owner" not in inbox.rows["second"]
+
+
+async def test_delivery_failure_log_names_the_error(worker_module, caplog):
+    import logging
+
+    inbox = Inbox()
+    await inbox.accept(message("one"))
+
+    async def handle(msg):
+        raise RuntimeError("Channel task is recovering")
+
+    worker = worker_module.InboxWorker(inbox, handle)
+    with caplog.at_level(logging.WARNING, logger="src.infra.channel.inbox_worker"):
+        assert await worker.drain() is False
+
+    assert "Channel inbox delivery failed: RuntimeError: Channel task is recovering" in [
+        record.getMessage() for record in caplog.records
+    ]

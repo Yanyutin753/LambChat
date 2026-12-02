@@ -68,16 +68,31 @@ class _FakeE2BAdapter:
 
 
 class _FakeCubeAdapter(_FakeE2BAdapter):
+    ASLEEP_STATES = frozenset({"paused", "pausing"})
+
     def __init__(self) -> None:
         super().__init__()
         self.connected: list[str] = []
         self.killed: list[str] = []
+        self.stopped: list[str] = []
+        self.statuses: dict[str, str] = {}
         self.created = type("FakeCubeSandbox", (), {"sandbox_id": "created-sandbox"})()
 
     def get_sandbox(self, sandbox_id: str):
         self.method_calls.append("get_sandbox")
         self.connected.append(sandbox_id)
         return object()
+
+    def get_status(self, sandbox_id: str) -> str | None:
+        self.method_calls.append(f"get_status:{sandbox_id}")
+        return self.statuses.get(sandbox_id, "running")
+
+    def handle_for(self, sandbox_id: str):
+        return SimpleNamespace(sandbox_id=sandbox_id)
+
+    def stop_sandbox(self, sandbox) -> None:
+        self.method_calls.append("stop_sandbox")
+        self.stopped.append(sandbox.sandbox_id)
 
     def get_sandbox_id(self, _sandbox) -> str:
         return "created-sandbox"
@@ -1035,3 +1050,348 @@ async def test_cube_discovery_after_hot_switch_fails_fast_without_creating_works
     assert error.value is timeout_error
     assert observed_timeouts == [expected_timeout]
     create.assert_not_awaited()
+
+
+class _FakeBoxdAdapter:
+    def __init__(self) -> None:
+        from src.infra.backend.boxd import BoxdMachine
+
+        self.method_calls: list[str] = []
+        self.stopped: list[str] = []
+        self.deleted: list[str] = []
+        self.existing: set[str] = set()
+        self.statuses: dict[str, str] = {}
+        self.usable = True
+        self._machine_cls = BoxdMachine
+        self._client = SimpleNamespace(machines=SimpleNamespace())
+
+    def _machine(self, machine_id: str):
+        return self._machine_cls(client=self._client, machine_id=machine_id)
+
+    def create_sandbox(self, user_id=None, envs=None, *, storage=None):
+        self.method_calls.append("create_sandbox")
+        self.existing.add("boxd-new")
+        return self._machine("boxd-new"), "/home/boxd"
+
+    def get_sandbox(self, machine_id: str):
+        self.method_calls.append(f"get_sandbox:{machine_id}")
+        return self._machine(machine_id) if machine_id in self.existing else None
+
+    def get_sandbox_id(self, machine) -> str:
+        return machine.machine_id
+
+    def get_work_dir(self, _machine) -> str:
+        return "/home/boxd"
+
+    ASLEEP_STATES = frozenset({"hibernated", "stopped"})
+
+    def sandbox_is_running(self, _machine) -> bool:
+        self.method_calls.append("sandbox_is_running")
+        return self.usable
+
+    def stop_sandbox(self, machine) -> None:
+        self.method_calls.append("stop_sandbox")
+        self.stopped.append(machine.machine_id)
+
+    def kill_sandbox(self, machine) -> None:
+        self.method_calls.append("kill_sandbox")
+        self.deleted.append(machine.machine_id)
+
+    def get_status(self, machine_id: str):
+        self.method_calls.append(f"get_status:{machine_id}")
+        if machine_id not in self.existing:
+            return None
+        return self.statuses.get(machine_id, "running")
+
+    def machine_for(self, machine_id: str):
+        return self._machine(machine_id)
+
+
+def _boxd_manager(
+    monkeypatch: pytest.MonkeyPatch, collection: _MemoryBindingCollection
+) -> tuple[sandbox_module.SessionSandboxManager, _FakeBoxdAdapter, list[str]]:
+    adapter = _FakeBoxdAdapter()
+    manager = sandbox_module.SessionSandboxManager()
+    manager._e2b_adapter = None
+    manager._cube_adapter = None
+    manager._boxd_adapter = adapter  # type: ignore[assignment]
+    synced: list[str] = []
+
+    async def fake_run_blocking_io(func, *args, **kwargs):
+        del kwargs
+        return func(*args)
+
+    async def fake_ensure_work_dir(*_args, **_kwargs) -> None:
+        return None
+
+    async def record_env_sync(backend, user_id) -> None:
+        synced.append(f"{user_id}:{backend.default.work_dir}")
+
+    monkeypatch.setattr(
+        "src.infra.storage.mongodb.get_mongo_client",
+        lambda: _FakeMongoClient(collection),
+    )
+    monkeypatch.setattr(sandbox_module, "run_blocking_io", fake_run_blocking_io)
+    monkeypatch.setattr(sandbox_module, "run_long_blocking_io", fake_run_blocking_io)
+    monkeypatch.setattr(manager, "_ensure_work_dir", fake_ensure_work_dir)
+    monkeypatch.setattr("src.infra.sandbox._boxd_helpers.sync_sandbox_env_vars", record_env_sync)
+    monkeypatch.setattr(sandbox_module.settings, "SANDBOX_PLATFORM", "boxd")
+    return manager, adapter, synced
+
+
+@pytest.mark.asyncio
+async def test_boxd_first_use_creates_binds_and_caches_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.infra.backend.boxd import BoxdBackend
+
+    collection = _MemoryBindingCollection()
+    manager, adapter, synced = _boxd_manager(monkeypatch, collection)
+
+    backend, work_dir = await manager.get_or_create("session-1", "user-1")
+
+    assert work_dir == "/home/boxd/sessions/session-1"
+    assert isinstance(backend.default, BoxdBackend)
+    assert backend.default.work_dir == work_dir
+    assert backend.default.id == "boxd-new"
+    assert adapter.method_calls == ["create_sandbox"]
+    assert synced == ["user-1:/home/boxd/sessions/session-1"]
+    assert manager._cache["user-1"][0] == "boxd-new"
+    assert collection.doc is not None
+    assert collection.doc["sandboxes"]["boxd"]["sandbox_id"] == "boxd-new"
+    assert collection.doc["sandboxes"]["boxd"]["sandbox_state"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_boxd_bound_machine_is_reused_by_id_across_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collection = _MemoryBindingCollection()
+    collection.doc = {
+        "user_id": "user-1",
+        "sandboxes": {"boxd": {"sandbox_id": "boxd-bound", "sandbox_state": "paused"}},
+    }
+    manager, adapter, _synced = _boxd_manager(monkeypatch, collection)
+    adapter.existing.add("boxd-bound")
+
+    first, _ = await manager.get_or_create("session-1", "user-1")
+    second, work_dir = await manager.get_or_create("session-2", "user-1")
+
+    assert first.default.id == second.default.id == "boxd-bound"
+    assert work_dir == "/home/boxd/sessions/session-2"
+    assert "create_sandbox" not in adapter.method_calls
+    assert adapter.method_calls == ["get_sandbox:boxd-bound", "sandbox_is_running"]
+    assert collection.doc["sandboxes"]["boxd"]["sandbox_state"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_boxd_deleted_bound_machine_keeps_binding_and_is_not_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collection = _MemoryBindingCollection()
+    collection.doc = {
+        "user_id": "user-1",
+        "sandboxes": {"boxd": {"sandbox_id": "boxd-deleted", "sandbox_state": "paused"}},
+    }
+    manager, adapter, _synced = _boxd_manager(monkeypatch, collection)
+
+    with pytest.raises(sandbox_module.SandboxPeekError, match="recycled"):
+        await manager.get_or_create("session-1", "user-1")
+
+    assert collection.doc["sandboxes"]["boxd"]["sandbox_id"] == "boxd-deleted"
+    assert "create_sandbox" not in adapter.method_calls
+
+
+@pytest.mark.asyncio
+async def test_boxd_browse_without_binding_does_not_create_a_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, adapter, _synced = _boxd_manager(monkeypatch, _MemoryBindingCollection())
+
+    with pytest.raises(sandbox_module.SandboxPeekError, match="not_created"):
+        await manager.get_or_create("session-1", "user-1", create=False)
+
+    assert adapter.method_calls == []
+
+
+@pytest.mark.asyncio
+async def test_boxd_stop_hibernates_via_binding_when_cache_missed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collection = _MemoryBindingCollection()
+    collection.doc = {
+        "user_id": "user-1",
+        "sandboxes": {"boxd": {"sandbox_id": "boxd-bound", "sandbox_state": "running"}},
+    }
+    manager, adapter, _synced = _boxd_manager(monkeypatch, collection)
+    adapter.existing.add("boxd-bound")
+
+    assert await manager.stop("user-1") is True
+    assert adapter.stopped == ["boxd-bound"]
+    assert collection.doc["sandboxes"]["boxd"]["sandbox_state"] == "paused"
+
+
+@pytest.mark.asyncio
+async def test_boxd_bind_failure_deletes_the_unbound_new_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, adapter, _synced = _boxd_manager(monkeypatch, _MemoryBindingCollection())
+    monkeypatch.setattr(
+        manager, "_save_binding", AsyncMock(side_effect=RuntimeError("binding changed"))
+    )
+
+    with pytest.raises(RuntimeError, match="binding changed"):
+        await manager.get_or_create("session-1", "user-1")
+
+    assert adapter.deleted == ["boxd-new"]
+    assert adapter.stopped == []
+    assert "user-1" not in manager._cache
+
+
+def test_platform_switch_to_boxd_builds_only_the_boxd_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.infra.sandbox._adapters import BoxdSandboxAdapter
+
+    monkeypatch.setattr(sandbox_module.settings, "SANDBOX_PLATFORM", "daytona")
+    manager = sandbox_module.SessionSandboxManager()
+    assert manager._boxd_adapter is None
+
+    monkeypatch.setattr(sandbox_module.settings, "SANDBOX_PLATFORM", "boxd")
+    manager._sync_platform_adapters()
+
+    assert isinstance(manager._boxd_adapter, BoxdSandboxAdapter)
+    assert manager._e2b_adapter is None
+    assert manager._cube_adapter is None
+
+    monkeypatch.setattr(sandbox_module.settings, "SANDBOX_PLATFORM", "e2b")
+    manager._sync_platform_adapters()
+    assert manager._boxd_adapter is None
+
+
+def test_boxd_does_not_provision_persistent_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sandbox_module.settings, "SANDBOX_PLATFORM", "boxd")
+    manager = sandbox_module.SessionSandboxManager()
+
+    with pytest.raises(RuntimeError, match="persistent volumes are not used"):
+        manager._provision_cloud_storage("user-1", None)
+
+
+@pytest.mark.asyncio
+async def test_boxd_idle_stop_does_not_start_an_already_sleeping_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collection = _MemoryBindingCollection()
+    collection.doc = {
+        "user_id": "user-1",
+        "sandboxes": {"boxd": {"sandbox_id": "boxd-bound", "sandbox_state": "running"}},
+    }
+    manager, adapter, _synced = _boxd_manager(monkeypatch, collection)
+    adapter.existing.add("boxd-bound")
+    adapter.statuses["boxd-bound"] = "stopped"
+
+    assert await manager.stop("user-1") is True
+
+    assert adapter.method_calls == ["get_status:boxd-bound"]
+    assert collection.doc["sandboxes"]["boxd"]["sandbox_state"] == "paused"
+
+
+@pytest.mark.asyncio
+async def test_boxd_unusable_cached_machine_falls_back_to_the_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collection = _MemoryBindingCollection()
+    collection.doc = {
+        "user_id": "user-1",
+        "sandboxes": {"boxd": {"sandbox_id": "boxd-bound", "sandbox_state": "running"}},
+    }
+    manager, adapter, _synced = _boxd_manager(monkeypatch, collection)
+    adapter.existing.add("boxd-bound")
+    await manager.get_or_create("session-1", "user-1")
+    adapter.usable = False
+    adapter.method_calls.clear()
+
+    backend, _ = await manager.get_or_create("session-2", "user-1")
+
+    assert backend.default.id == "boxd-bound"
+    assert adapter.method_calls == ["sandbox_is_running", "get_sandbox:boxd-bound"]
+    assert "create_sandbox" not in adapter.method_calls
+
+
+def _cube_manager(
+    monkeypatch: pytest.MonkeyPatch, collection: _MemoryBindingCollection
+) -> tuple[sandbox_module.SessionSandboxManager, _FakeCubeAdapter]:
+    adapter = _FakeCubeAdapter()
+    manager = sandbox_module.SessionSandboxManager()
+    manager._e2b_adapter = None
+    manager._boxd_adapter = None
+    manager._cube_adapter = adapter
+
+    async def fake_run_blocking_io(func, *args, **kwargs):
+        del kwargs
+        return func(*args)
+
+    monkeypatch.setattr(
+        "src.infra.storage.mongodb.get_mongo_client",
+        lambda: _FakeMongoClient(collection),
+    )
+    monkeypatch.setattr(sandbox_module, "run_blocking_io", fake_run_blocking_io)
+    monkeypatch.setattr(sandbox_module, "run_long_blocking_io", fake_run_blocking_io)
+    monkeypatch.setattr(sandbox_module.settings, "SANDBOX_PLATFORM", "cubesandbox")
+    return manager, adapter
+
+
+def _cube_binding(sandbox_id: str, state: str = "running") -> _MemoryBindingCollection:
+    collection = _MemoryBindingCollection()
+    collection.doc = {
+        "user_id": "user-1",
+        "sandbox_id": sandbox_id,
+        "sandbox_state": state,
+    }
+    return collection
+
+
+@pytest.mark.asyncio
+async def test_cubesandbox_idle_stop_does_not_wake_an_already_paused_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # issue #1324: connect() resumes a paused sandbox, so a cross-pod idle stop must
+    # read the control-plane state instead of reconnecting just to pause again.
+    collection = _cube_binding("cube-bound")
+    manager, adapter = _cube_manager(monkeypatch, collection)
+    adapter.statuses["cube-bound"] = "paused"
+
+    assert await manager.stop("user-1") is True
+
+    assert adapter.connected == []
+    assert adapter.stopped == []
+    assert adapter.method_calls == ["get_status:cube-bound"]
+    assert collection.doc["sandbox_state"] == "paused"
+
+
+@pytest.mark.asyncio
+async def test_cubesandbox_stop_without_cache_pauses_a_running_sandbox_by_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collection = _cube_binding("cube-bound")
+    manager, adapter = _cube_manager(monkeypatch, collection)
+    adapter.statuses["cube-bound"] = "running"
+
+    assert await manager.stop("user-1") is True
+
+    assert adapter.connected == []
+    assert adapter.stopped == ["cube-bound"]
+    assert collection.doc["sandbox_state"] == "paused"
+    assert "user-1" not in manager._cache
+
+
+@pytest.mark.asyncio
+async def test_cubesandbox_stop_without_a_live_sandbox_returns_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, adapter = _cube_manager(monkeypatch, _cube_binding("cube-gone"))
+    adapter.statuses["cube-gone"] = None  # type: ignore[assignment]
+
+    assert await manager.stop("user-1") is False
+
+    assert adapter.stopped == []

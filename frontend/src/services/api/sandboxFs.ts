@@ -83,7 +83,7 @@ export const sandboxFsApi = {
 // ---------------------------------------------------------------------------
 
 export interface SandboxCloudStatus {
-  /** 当前云端平台（e2b/daytona/cubesandbox；沙箱未启用时 null）。 */
+  /** 当前云端平台（e2b/daytona/cubesandbox/boxd；沙箱未启用时 null）。 */
   platform: string | null;
   /** running | paused（上次落库值）| not_created | disabled */
   state: string;

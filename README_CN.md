@@ -136,7 +136,7 @@
 
 - **系统级/用户级 MCP 服务器**：接入你已在用的工具，密钥静态加密、动态工具缓存、SSE/HTTP 传输、导入导出和工具级访问控制。
 - **丰富网页搜索**：域名过滤、时间范围、地区优化及内容大小控制。
-- **沙箱执行**：Daytona、E2B 或 CubeSandbox——桌面端还可用本地沙箱 daemon——Agent 能安全地写代码、跑代码。
+- **沙箱执行**：Daytona、E2B、CubeSandbox 或 [boxd](https://boxd.sh/?ref=LambChat)——桌面端还可用本地沙箱 daemon——Agent 能安全地写代码、跑代码。
 - **内置工具**：文件揭示、项目揭示、上传 URL、环境变量、音频转写、人格预设等。
 
 </details>
@@ -279,7 +279,7 @@ TASK_BACKEND=arq  # local 或 arq
 | Database | MongoDB 连接、可选 PostgreSQL |
 | Storage | 持久化存储、S3/OSS/MinIO/COS |
 | Security | 加密与安全策略 |
-| Sandbox | Daytona、E2B、CubeSandbox 沙箱设置 |
+| Sandbox | Daytona、E2B、CubeSandbox、boxd 沙箱设置 |
 | Skills | 技能系统配置 |
 | Tools | 工具系统设置 |
 | Tracing | LangSmith 与链路追踪 |

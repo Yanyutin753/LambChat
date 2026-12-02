@@ -26,6 +26,10 @@ _CHECKPOINTER_SUMMARY = {
 @pytest.fixture(autouse=True)
 def _enable_memory_monitor(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("src.infra.monitoring.memory.settings.MEMORY_MONITOR_ENABLED", True)
+    # Reactive tracing is opt-in here: the tests below that cover it turn it on.
+    monkeypatch.setattr(
+        "src.infra.monitoring.memory.settings.MEMORY_MONITOR_REACTIVE_DIAGNOSTICS", False
+    )
     monkeypatch.setattr(
         "src.infra.monitoring.memory.psutil",
         SimpleNamespace(Process=lambda _pid: object()),
@@ -365,6 +369,7 @@ async def test_reset_baseline_publishes_fresh_instance_snapshot(
         "suspected_leak": False,
         "alerts_24h": 0,
         "heavy_diagnostics_enabled": True,
+        "reactive_tracing": False,
         "tracemalloc_tracing": False,
         "sample_interval_seconds": 45.0,
         "baseline_reset_at": reset_timestamp,
@@ -478,6 +483,7 @@ async def test_sample_once_publishes_current_snapshot_when_no_alert(
         "suspected_leak": False,
         "alerts_24h": 0,
         "heavy_diagnostics_enabled": True,
+        "reactive_tracing": False,
         "tracemalloc_tracing": False,
         "sample_interval_seconds": 60.0,
         "baseline_reset_at": None,
@@ -614,6 +620,7 @@ async def test_sample_once_publishes_last_alert_snapshot_when_alert_fires(
         "suspected_leak": True,
         "alerts_24h": 1,
         "heavy_diagnostics_enabled": True,
+        "reactive_tracing": False,
         "tracemalloc_tracing": False,
         "sample_interval_seconds": 60.0,
         "baseline_reset_at": None,
@@ -1104,3 +1111,331 @@ async def test_reset_baseline_clears_rolling_alert_count() -> None:
     await monitor.reset_baseline()
 
     assert monitor._count_recent_alerts(utc_now()) == 0
+
+
+# ── Alert noise and evidence without heavy diagnostics (#1217, #1244) ──────────
+
+
+def _sample_series(memory_module, rss_values, *, minutes: int = 10, **extra):
+    """A monitor fed a fixed RSS series, one sample every `minutes`."""
+    from src.infra.utils.datetime import utc_now
+
+    started = utc_now()
+    timestamps = iter(
+        started + timedelta(minutes=minutes * index) for index in range(len(rss_values))
+    )
+    rss = iter(rss_values)
+    monitor = memory_module.MemoryMonitor(
+        interval_seconds=60.0,
+        history_limit=10,
+        leak_threshold_bytes=64 * 1024 * 1024,
+        min_samples_for_alert=3,
+        alert_cooldown_seconds=0.0,
+        heavy_diagnostics_enabled=False,
+    )
+
+    def _fake_process_sample() -> dict[str, object]:
+        return {
+            "timestamp": next(timestamps),
+            "rss_bytes": next(rss) * 1024 * 1024,
+            "vms_bytes": 400 * 1024 * 1024,
+            "thread_count": 12,
+            "open_file_count": 3,
+            **extra,
+        }
+
+    monitor._collect_process_sample = _fake_process_sample  # type: ignore[method-assign]
+    monitor._build_distributed_snapshot_locked = lambda: asyncio.sleep(0, result=None)  # type: ignore[method-assign]
+    return monitor
+
+
+def _growth_log_count(caplog: pytest.LogCaptureFixture) -> int:
+    return sum(
+        "suspicious memory growth detected" in record.getMessage() for record in caplog.records
+    )
+
+
+def _fake_tracemalloc(monkeypatch: pytest.MonkeyPatch, *, growth: bool = False) -> SimpleNamespace:
+    """Stand-in tracemalloc whose snapshots report growth only when asked to."""
+    from src.infra.monitoring import memory as memory_module
+
+    monkeypatch.setattr(memory_module.settings, "MEMORY_MONITOR_REACTIVE_DIAGNOSTICS", True)
+    # The real one walks the whole pytest heap; it is not what these tests are about.
+    monkeypatch.setattr(memory_module.MemoryMonitor, "_build_object_type_stats", lambda self: [])
+    calls = SimpleNamespace(started=0, stopped=0, tracing=False)
+
+    def start(_limit: int) -> None:
+        calls.started += 1
+        calls.tracing = True
+
+    def stop() -> None:
+        calls.stopped += 1
+        calls.tracing = False
+
+    def take_snapshot() -> SimpleNamespace:
+        stats = [
+            SimpleNamespace(
+                size_diff=40 * 1024 * 1024,
+                count_diff=3,
+                traceback=[SimpleNamespace(filename="src/grow.py", lineno=9)],
+            )
+        ]
+        snapshot = SimpleNamespace(
+            compare_to=lambda *_args, **_kwargs: stats if growth else [],
+            statistics=lambda *_args, **_kwargs: [],
+        )
+        return snapshot
+
+    monkeypatch.setattr(
+        memory_module,
+        "tracemalloc",
+        SimpleNamespace(
+            start=start, stop=stop, is_tracing=lambda: calls.tracing, take_snapshot=take_snapshot
+        ),
+    )
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_plateau_after_an_alert_does_not_re_alert_until_rss_rises_again(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from src.infra.monitoring import memory as memory_module
+
+    monitor = _sample_series(memory_module, [100, 150, 230, 230, 230, 280])
+
+    with caplog.at_level("WARNING", logger="src.infra.monitoring.memory"):
+        await monitor._sample_once()
+        await monitor._sample_once()
+        await monitor._sample_once()
+        await monitor._sample_once()
+        await monitor._sample_once()
+        assert _growth_log_count(caplog) == 1
+        await monitor._sample_once()
+
+    assert _growth_log_count(caplog) == 2
+    assert (await monitor.get_summary())["alerts_24h"] == 2
+
+
+@pytest.mark.asyncio
+async def test_memory_pressure_keeps_reminding_on_a_plateau(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from src.infra.monitoring import memory as memory_module
+
+    monitor = _sample_series(
+        memory_module,
+        [100, 150, 230, 230, 230],
+        memory_current_bytes=900 * 1024 * 1024,
+        memory_limit_bytes=1000 * 1024 * 1024,
+    )
+
+    with caplog.at_level("WARNING", logger="src.infra.monitoring.memory"):
+        for _ in range(5):
+            await monitor._sample_once()
+
+    assert _growth_log_count(caplog) == 5
+
+
+@pytest.mark.asyncio
+async def test_growth_alert_opens_a_bounded_tracemalloc_window_when_heavy_diagnostics_are_off(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from src.infra.monitoring import memory as memory_module
+
+    tracemalloc_calls = _fake_tracemalloc(monkeypatch, growth=True)
+    monitor = _sample_series(memory_module, [100, 150, 230, 260])
+
+    with caplog.at_level("WARNING", logger="src.infra.monitoring.memory"):
+        await monitor._sample_once()
+        await monitor._sample_once()
+        assert tracemalloc_calls.started == 0
+        await monitor._sample_once()  # first alert: tracing starts for a bounded window
+        assert tracemalloc_calls.started == 1
+        assert (await monitor.get_summary())["reactive_tracing"] is True
+        await monitor._sample_once()  # the next alert is what the window was opened for
+
+    assert tracemalloc_calls.stopped == 1
+    assert "reactive trace window closed" in caplog.text
+    assert "top_growth=src/grow.py:9 (+40.0MB)" in caplog.text
+    assert (await monitor.get_diagnostics())["last_alert"]["reason"] == "reactive_trace"
+
+
+@pytest.mark.asyncio
+async def test_reactive_window_closes_at_its_deadline_and_waits_before_reopening(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from src.infra.monitoring import memory as memory_module
+
+    tracemalloc_calls = _fake_tracemalloc(monkeypatch)
+    # Alert at :20 opens the window; it reaches its 15-minute deadline on the
+    # flat :40 sample. Alerts every 10 minutes after that stay inside the
+    # one-hour reopen cooldown; the alert at :100 may open the next window.
+    monitor = _sample_series(memory_module, [100, 150, 230, 230, 230, 280, 330, 380, 430, 480, 530])
+
+    with caplog.at_level("WARNING", logger="src.infra.monitoring.memory"):
+        for _ in range(5):
+            await monitor._sample_once()
+        assert tracemalloc_calls.started == 1
+        assert tracemalloc_calls.stopped == 1
+        for _ in range(5):
+            await monitor._sample_once()
+        assert tracemalloc_calls.started == 1
+        await monitor._sample_once()
+
+    assert tracemalloc_calls.started == 2
+    closed = [
+        record.getMessage() for record in caplog.records if "window closed" in record.getMessage()
+    ]
+    assert len(closed) == 1
+    assert "no further growth" in closed[0]
+
+
+@pytest.mark.asyncio
+async def test_reactive_window_never_opens_under_memory_pressure_or_when_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.infra.monitoring import memory as memory_module
+
+    tracemalloc_calls = _fake_tracemalloc(monkeypatch)
+    pressured = _sample_series(
+        memory_module,
+        [100, 150, 230],
+        memory_current_bytes=900 * 1024 * 1024,
+        memory_limit_bytes=1000 * 1024 * 1024,
+    )
+    for _ in range(3):
+        await pressured._sample_once()
+    assert tracemalloc_calls.started == 0
+
+    monkeypatch.setattr(memory_module.settings, "MEMORY_MONITOR_REACTIVE_DIAGNOSTICS", False)
+    monitor = _sample_series(memory_module, [100, 150, 230])
+    for _ in range(3):
+        await monitor._sample_once()
+
+    assert tracemalloc_calls.started == 0
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_a_reactive_trace_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.infra.monitoring import memory as memory_module
+
+    tracemalloc_calls = _fake_tracemalloc(monkeypatch)
+    monitor = _sample_series(memory_module, [100, 150, 230])
+    for _ in range(3):
+        await monitor._sample_once()
+    assert tracemalloc_calls.started == 1
+
+    await monitor.stop()
+
+    assert tracemalloc_calls.stopped == 1
+
+
+# ── Idle heap trim (#1187: RSS never falls back after a peak) ───────────────────
+
+
+class _FakeLibc:
+    def __init__(self, available: bool = True) -> None:
+        self.available = available
+        self.calls = 0
+
+    def malloc_trim(self, _pad: int) -> int:
+        self.calls += 1
+        return 1
+
+
+def _idle_series(memory_module, monkeypatch, rss_values, *, counts, libc=None, enabled=True):
+    monkeypatch.setattr(memory_module.settings, "MEMORY_MONITOR_IDLE_TRIM", enabled, raising=False)
+    monitor = _sample_series(memory_module, rss_values, **counts)
+    fake_libc = libc if libc is not None else _FakeLibc()
+    monkeypatch.setattr(
+        memory_module,
+        "_load_malloc_trim",
+        lambda: fake_libc.malloc_trim if fake_libc.available else None,
+    )
+    return monitor, fake_libc
+
+
+@pytest.mark.asyncio
+async def test_idle_process_above_its_window_start_gets_its_heap_trimmed(monkeypatch, caplog):
+    from src.infra.monitoring import memory as memory_module
+
+    monitor, libc = _idle_series(
+        memory_module,
+        monkeypatch,
+        [100, 150, 230, 230],
+        counts={"active_runs": 0, "queued_runs": 0},
+    )
+
+    with caplog.at_level("INFO", logger="src.infra.monitoring.memory"):
+        await monitor._sample_once()
+        await monitor._sample_once()
+        assert libc.calls == 0  # below min_samples_for_alert: not enough evidence yet
+        await monitor._sample_once()
+        assert libc.calls == 1
+        await monitor._sample_once()  # ten minutes later: inside the trim cooldown
+
+    assert libc.calls == 1
+    assert "idle heap trim" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_busy_process_is_never_trimmed(monkeypatch):
+    from src.infra.monitoring import memory as memory_module
+
+    monitor, libc = _idle_series(
+        memory_module,
+        monkeypatch,
+        [100, 150, 230, 260, 290],
+        counts={"active_runs": 1, "queued_runs": 0},
+    )
+    for _ in range(5):
+        await monitor._sample_once()
+
+    assert libc.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_idle_trim_waits_for_the_cooldown_and_backs_off_when_useless(monkeypatch):
+    from src.infra.monitoring import memory as memory_module
+
+    monitor, libc = _idle_series(
+        memory_module,
+        monkeypatch,
+        [100, 150, 230, 230, 230, 230, 230, 230, 230, 230],
+        counts={"active_runs": 0, "queued_runs": 0},
+    )
+    # RSS as sampled never changes, so every trim looks useless and the wait doubles:
+    # trims at :20, :40 and :80 instead of one every ten minutes.
+    for _ in range(10):
+        await monitor._sample_once()
+
+    assert libc.calls == 3
+    assert monitor._idle_trim_cooldown == 3600
+
+
+@pytest.mark.asyncio
+async def test_idle_trim_is_skipped_without_glibc_or_when_disabled(monkeypatch):
+    from src.infra.monitoring import memory as memory_module
+
+    monitor, libc = _idle_series(
+        memory_module,
+        monkeypatch,
+        [100, 150, 230, 230],
+        counts={"active_runs": 0, "queued_runs": 0},
+        libc=_FakeLibc(available=False),
+    )
+    for _ in range(4):
+        await monitor._sample_once()
+    assert libc.calls == 0
+
+    monitor, libc = _idle_series(
+        memory_module,
+        monkeypatch,
+        [100, 150, 230, 230],
+        counts={"active_runs": 0, "queued_runs": 0},
+        enabled=False,
+    )
+    for _ in range(4):
+        await monitor._sample_once()
+    assert libc.calls == 0

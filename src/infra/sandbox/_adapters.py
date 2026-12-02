@@ -1,11 +1,11 @@
 """Sandbox platform adapters and shared constants.
 
-Provides thin lifecycle adapters for E2B and CubeSandbox platforms,
+Provides thin lifecycle adapters for E2B, CubeSandbox and boxd platforms,
 plus state taxonomy constants used across the sandbox subsystem.
 """
 
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     pass
@@ -46,6 +46,16 @@ _CUBE_DISCOVERY_REQUEST_TIMEOUT = 10.0
 
 # 需要恢复的暂停状态
 RESUMABLE_STATES = {"stopped", "archived"}
+
+# CubeSandbox 已暂停或正在暂停：无需再拍 pause snapshot
+CUBE_ASLEEP_STATES = frozenset({"paused", "pausing"})
+
+
+def _is_already_paused_error(error: Exception) -> bool:
+    """CubeMaster relays this verdict only as response text (issue #1324)."""
+    message = str(error)
+    return "already has pause snapshot" in message or "error code 130400" in message
+
 
 # 不可用状态
 UNAVAILABLE_STATES = {"destroyed", "destroying", "error", "build_failed", "unknown"}
@@ -225,6 +235,8 @@ class E2BSandboxAdapter:
 class CubeSandboxAdapter:
     """Native CubeSandbox lifecycle adapter."""
 
+    ASLEEP_STATES = CUBE_ASLEEP_STATES
+
     def __init__(
         self,
         api_url: str,
@@ -344,6 +356,25 @@ class CubeSandboxAdapter:
     def get_sandbox_id(self, sandbox) -> str:
         return sandbox.sandbox_id
 
+    def handle_for(self, sandbox_id: str):
+        """A control-plane handle on a sandbox by id.
+
+        Unlike ``get_sandbox`` this never connects: ``connect`` resumes a paused
+        sandbox, which must not happen just to pause it again.
+        """
+        self._sync_from_settings()
+        return self._get_cube_class()({"sandboxID": sandbox_id}, config=self._get_config())
+
+    def get_status(self, sandbox_id: str) -> str | None:
+        """Control-plane state by id without waking the sandbox. None if it is gone."""
+        from cubesandbox import SandboxNotFoundError
+
+        try:
+            info = self.handle_for(sandbox_id).get_info()
+        except SandboxNotFoundError:
+            return None
+        return str(info.get("state", "unknown")).lower()
+
     def get_work_dir(self, sandbox) -> str:
         return "/home/user"
 
@@ -354,8 +385,29 @@ class CubeSandboxAdapter:
             logger.warning(f"[CubeSandbox] Failed to pause sandbox: {e}")
 
     def stop_sandbox(self, sandbox) -> None:
-        """Pause without destroying the workspace if the provider is unavailable."""
-        sandbox.pause()
+        """Pause without destroying the workspace if the provider is unavailable.
+
+        Idempotent: ``on_timeout: pause`` and earlier idle pauses may already
+        have landed, and CubeMaster then rejects a second pause with 130400
+        "already has pause snapshot" although the sandbox is asleep (issue #1324).
+        """
+        from cubesandbox import ApiError
+
+        if self._pause_already_landed(sandbox):
+            return
+        try:
+            sandbox.pause()
+        except ApiError as e:
+            if not _is_already_paused_error(e):
+                raise
+
+    def _pause_already_landed(self, sandbox) -> bool:
+        """Whether the control plane reports the sandbox asleep; unknown counts as awake."""
+        try:
+            state = str(sandbox.get_info().get("state", "")).lower()
+        except Exception:
+            return False
+        return state in self.ASLEEP_STATES
 
     def kill_sandbox(self, sandbox) -> None:
         sandbox.kill()
@@ -380,5 +432,213 @@ class CubeSandboxAdapter:
                 "sandbox_id": info.get("sandboxID", self.get_sandbox_id(sandbox)),
                 "state": str(info.get("state", "unknown")).lower(),
             }
+        except Exception:
+            return {"sandbox_id": self.get_sandbox_id(sandbox), "state": "unknown"}
+
+
+class BoxdSandboxAdapter:
+    """boxd machine lifecycle adapter.
+
+    One machine per user, addressed by id. Machines keep their disk and
+    processes: ``stop_sandbox`` hibernates, and the next command wakes the
+    machine. Machines are always created ``isolated`` because they run
+    model-driven code: they never join the org's private network.
+    """
+
+    # Statuses in which a machine can take commands (standby and hibernation wake on exec).
+    USABLE_STATES = frozenset(
+        {"pending", "starting", "running", "suspended", "hibernated", "migrating"}
+    )
+    # Statuses in which the machine is already asleep or stopped (nothing to hibernate).
+    ASLEEP_STATES = frozenset({"hibernated", "stopped"})
+    # Statuses that need an explicit start first.
+    STOPPED_STATES = frozenset({"stopped"})
+
+    def __init__(
+        self,
+        api_key: str,
+        org: str = "",
+        region: str = "",
+        snapshot: str = "",
+        name_prefix: str = "lambchat",
+    ):
+        self._api_key = api_key
+        self._org = org
+        self._region = region
+        self._snapshot = snapshot
+        self._name_prefix = name_prefix
+        self._client: Any = None
+        self._client_key: tuple[str, str] | None = None
+
+    def _sync_from_settings(self) -> None:
+        from src.kernel.config.base import settings
+
+        self._api_key = settings.BOXD_API_KEY
+        self._org = settings.BOXD_ORG
+        self._region = settings.BOXD_REGION
+        self._snapshot = settings.BOXD_SNAPSHOT
+        self._name_prefix = settings.BOXD_NAME_PREFIX
+
+    def _get_client(self):
+        """A boxd client for the current key and region (rebuilt when they change)."""
+        if not self._api_key:
+            raise RuntimeError(
+                "BOXD_API_KEY is required when SANDBOX_PLATFORM=boxd. "
+                "Create one with `boxd auth keys create lambchat`."
+            )
+        key = (self._api_key, self._region)
+        if self._client is None or self._client_key != key:
+            from boxd import Boxd
+
+            previous = self._client
+            self._client = Boxd(api_key=self._api_key, region=self._region or None)
+            self._client_key = key
+            if previous is not None:
+                try:
+                    previous.close()
+                except Exception as e:
+                    logger.debug("[boxd] Closing the previous client failed: %s", e)
+        return self._client
+
+    def _open_async_client(self):
+        from boxd import AsyncBoxd
+
+        return AsyncBoxd(api_key=self._api_key, region=self._region or None)
+
+    def _machine(self, machine_id: str):
+        from src.infra.backend.boxd import BoxdMachine
+
+        return BoxdMachine(
+            client=self._get_client(),
+            machine_id=machine_id,
+            open_async=self._open_async_client,
+        )
+
+    def machine_for(self, machine_id: str):
+        """A handle on a machine by id, without any API call."""
+        self._sync_from_settings()
+        return self._machine(machine_id)
+
+    def get_status(self, machine_id: str) -> str | None:
+        """The machine's status without waking or starting it. None if it is gone."""
+        from boxd.errors import NotFoundError
+
+        self._sync_from_settings()
+        client: Any = self._get_client()
+        try:
+            return str(client.machines.get(machine_id).status).lower()
+        except NotFoundError:
+            return None
+
+    def _machine_name(self) -> str:
+        import uuid
+
+        prefix = (self._name_prefix or "lambchat").strip("-") or "lambchat"
+        return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+    @staticmethod
+    def _user_label(user_id: str) -> str:
+        import hashlib
+
+        return hashlib.sha256(user_id.encode()).hexdigest()[:16]
+
+    def create_sandbox(
+        self,
+        user_id: str | None = None,
+        envs: dict[str, str] | None = None,
+        *,
+        storage: dict | None = None,
+    ) -> tuple[object, str]:
+        """Create a machine and wait until it takes commands.
+
+        User environment variables are not stored on the machine; the backend
+        sends them with every command instead.
+        """
+        from src.infra.backend.boxd import BOXD_WORK_DIR
+
+        del envs
+        if storage:
+            raise RuntimeError("boxd machines keep their own disk; persistent volumes are not used")
+        self._sync_from_settings()
+        client: Any = self._get_client()
+        labels = {"app": "lambchat"}
+        if user_id:
+            labels["lambchat-user"] = self._user_label(user_id)
+        kwargs: dict[str, Any] = {
+            "isolated": True,
+            "labels": labels,
+        }
+        if self._org:
+            kwargs["org"] = self._org
+        if self._region:
+            kwargs["region"] = self._region
+        if self._snapshot:
+            kwargs["from_snapshot"] = self._snapshot
+        name = self._machine_name()
+        logger.info(
+            "[boxd] Creating machine name=%s org=%s region=%s snapshot=%s",
+            name,
+            self._org or "(key default)",
+            self._region or "(default)",
+            self._snapshot or "(none)",
+        )
+        machine = client.machines.create(name, **kwargs)
+        client.machines.wait_until_ready(machine.id)
+        return self._machine(machine.id), BOXD_WORK_DIR
+
+    def get_sandbox(self, machine_id: str) -> object | None:
+        """Reach an existing machine by id; start it if it was stopped. None if it is gone."""
+        from boxd.errors import NotFoundError
+
+        self._sync_from_settings()
+        client: Any = self._get_client()
+        try:
+            machine = client.machines.get(machine_id)
+        except NotFoundError:
+            return None
+        status = str(machine.status).lower()
+        if status in self.STOPPED_STATES:
+            logger.info("[boxd] Starting stopped machine %s", machine_id)
+            client.machines.start(machine_id)
+            client.machines.wait_until_ready(machine_id)
+        elif status not in self.USABLE_STATES:
+            logger.warning("[boxd] Machine %s is %s and cannot be used", machine_id, status)
+            return None
+        return self._machine(machine_id)
+
+    def get_sandbox_id(self, sandbox) -> str:
+        return sandbox.machine_id
+
+    def get_work_dir(self, sandbox) -> str:
+        from src.infra.backend.boxd import BOXD_WORK_DIR
+
+        return BOXD_WORK_DIR
+
+    def pause_sandbox(self, sandbox) -> None:
+        try:
+            self.stop_sandbox(sandbox)
+        except Exception as e:
+            logger.warning("[boxd] Failed to hibernate machine: %s", e)
+
+    def stop_sandbox(self, sandbox) -> None:
+        """Hibernate: memory and disk are kept; the next command wakes the machine."""
+        sandbox.client.machines.hibernate(sandbox.machine_id)
+
+    def kill_sandbox(self, sandbox) -> None:
+        """Delete the machine and its disk."""
+        sandbox.client.machines.delete(sandbox.machine_id)
+
+    def sandbox_is_running(self, sandbox) -> bool:
+        """True when the machine can take commands (standby and hibernation wake on exec)."""
+        try:
+            status = str(sandbox.client.machines.get(sandbox.machine_id).status).lower()
+        except Exception:
+            return False
+        return status in self.USABLE_STATES
+
+    def get_sandbox_info(self, sandbox) -> dict:
+        try:
+            machine = sandbox.client.machines.get(sandbox.machine_id)
+            return {"sandbox_id": machine.id, "state": str(machine.status).lower()}
         except Exception:
             return {"sandbox_id": self.get_sandbox_id(sandbox), "state": "unknown"}
