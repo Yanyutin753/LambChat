@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -408,6 +409,68 @@ async def test_cancelled_stream_settles_received_usage(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         _ = [chunk async for chunk in model._astream([HumanMessage(content="hi")])]
     assert ledger.settle.await_args.args[1] == 0.000014
+
+
+class _StreamingUntilCancelled:
+    """Provider that streams one metered chunk and then waits like a long answer."""
+
+    async def _astream(self, *args, **kwargs):
+        yield ChatGenerationChunk(message=AIMessageChunk(content="partial", usage_metadata=USAGE))
+        await asyncio.Event().wait()
+
+
+class _MeteredUntilCancelled(QuotaChatMixin, _StreamingUntilCancelled):
+    pass
+
+
+def _metered_stream_model(monkeypatch):
+    model = _MeteredUntilCancelled()
+    ledger = SimpleNamespace(settle=AsyncMock())
+    monkeypatch.setattr(
+        model, "_quota_begin", AsyncMock(return_value=(ledger, {"id": "call"}, RATES))
+    )
+    return model, ledger
+
+
+async def test_stream_closed_from_another_context_still_settles_usage(monkeypatch):
+    # issue #1309: aclose() runs in a task of its own, i.e. a copy of this Context.
+    model, ledger = _metered_stream_model(monkeypatch)
+
+    stream = model._astream([HumanMessage(content="hi")])
+    await stream.__anext__()
+    # No quota token may stay open while the generator is suspended at yield.
+    assert quota._active.get() is None
+    await asyncio.create_task(stream.aclose())
+
+    assert ledger.settle.await_args.args[1] == 0.000014
+    assert quota._active.get() is None
+
+
+async def test_abandoned_stream_finalised_by_the_loop_settles_usage(monkeypatch):
+    # issue #1309: a cancelled consumer leaves the generator to the loop's asyncgen
+    # finalizer, which closes it from an unrelated Context in its own task.
+    import gc
+
+    unhandled = []
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _loop, context: unhandled.append(context))
+    model, ledger = _metered_stream_model(monkeypatch)
+
+    async def consume():
+        stream = model._astream([HumanMessage(content="hi")])
+        await stream.__anext__()
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.create_task(consume())
+    gc.collect()
+    for _ in range(3):
+        await asyncio.sleep(0)
+    gc.collect()
+    await asyncio.sleep(0)
+
+    assert ledger.settle.await_args.args[1] == 0.000014
+    assert unhandled == []
 
 
 async def test_by_value_model_preserves_pricing_override_identity(monkeypatch):
