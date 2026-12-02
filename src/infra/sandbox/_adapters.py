@@ -47,6 +47,16 @@ _CUBE_DISCOVERY_REQUEST_TIMEOUT = 10.0
 # 需要恢复的暂停状态
 RESUMABLE_STATES = {"stopped", "archived"}
 
+# CubeSandbox 已暂停或正在暂停：无需再拍 pause snapshot
+CUBE_ASLEEP_STATES = frozenset({"paused", "pausing"})
+
+
+def _is_already_paused_error(error: Exception) -> bool:
+    """CubeMaster relays this verdict only as response text (issue #1324)."""
+    message = str(error)
+    return "already has pause snapshot" in message or "error code 130400" in message
+
+
 # 不可用状态
 UNAVAILABLE_STATES = {"destroyed", "destroying", "error", "build_failed", "unknown"}
 
@@ -225,6 +235,8 @@ class E2BSandboxAdapter:
 class CubeSandboxAdapter:
     """Native CubeSandbox lifecycle adapter."""
 
+    ASLEEP_STATES = CUBE_ASLEEP_STATES
+
     def __init__(
         self,
         api_url: str,
@@ -344,6 +356,25 @@ class CubeSandboxAdapter:
     def get_sandbox_id(self, sandbox) -> str:
         return sandbox.sandbox_id
 
+    def handle_for(self, sandbox_id: str):
+        """A control-plane handle on a sandbox by id.
+
+        Unlike ``get_sandbox`` this never connects: ``connect`` resumes a paused
+        sandbox, which must not happen just to pause it again.
+        """
+        self._sync_from_settings()
+        return self._get_cube_class()({"sandboxID": sandbox_id}, config=self._get_config())
+
+    def get_status(self, sandbox_id: str) -> str | None:
+        """Control-plane state by id without waking the sandbox. None if it is gone."""
+        from cubesandbox import SandboxNotFoundError
+
+        try:
+            info = self.handle_for(sandbox_id).get_info()
+        except SandboxNotFoundError:
+            return None
+        return str(info.get("state", "unknown")).lower()
+
     def get_work_dir(self, sandbox) -> str:
         return "/home/user"
 
@@ -354,8 +385,29 @@ class CubeSandboxAdapter:
             logger.warning(f"[CubeSandbox] Failed to pause sandbox: {e}")
 
     def stop_sandbox(self, sandbox) -> None:
-        """Pause without destroying the workspace if the provider is unavailable."""
-        sandbox.pause()
+        """Pause without destroying the workspace if the provider is unavailable.
+
+        Idempotent: ``on_timeout: pause`` and earlier idle pauses may already
+        have landed, and CubeMaster then rejects a second pause with 130400
+        "already has pause snapshot" although the sandbox is asleep (issue #1324).
+        """
+        from cubesandbox import ApiError
+
+        if self._pause_already_landed(sandbox):
+            return
+        try:
+            sandbox.pause()
+        except ApiError as e:
+            if not _is_already_paused_error(e):
+                raise
+
+    def _pause_already_landed(self, sandbox) -> bool:
+        """Whether the control plane reports the sandbox asleep; unknown counts as awake."""
+        try:
+            state = str(sandbox.get_info().get("state", "")).lower()
+        except Exception:
+            return False
+        return state in self.ASLEEP_STATES
 
     def kill_sandbox(self, sandbox) -> None:
         sandbox.kill()
