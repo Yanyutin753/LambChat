@@ -10,6 +10,7 @@ import uuid
 from typing import Any, Optional
 
 from src.infra.async_utils import run_long_blocking_io
+from src.infra.channel.runtime import SECRET_MASK
 from src.infra.logging import get_logger
 from src.infra.mcp.encryption import decrypt_value, encrypt_value
 from src.infra.storage.mongodb import get_mongo_client
@@ -500,7 +501,7 @@ class ChannelStorage:
                 masked[key] = mask_runtime_config(value)
             elif key in sensitive_fields:
                 if value:
-                    masked[key] = "***"
+                    masked[key] = SECRET_MASK
                 else:
                     masked[key] = ""
             else:

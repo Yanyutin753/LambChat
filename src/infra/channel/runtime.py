@@ -8,6 +8,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+# What a stored secret looks like on the wire; a client that echoes it back means "unchanged".
+SECRET_MASK = "***"
+
 
 class ChannelRuntimeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, strict=True)
@@ -47,7 +50,7 @@ def normalize_runtime_config(value: Any, existing: dict | None = None) -> dict[s
     if isinstance(env_vars, dict):
         env_vars = dict(env_vars)
         for key, env_value in env_vars.items():
-            if env_value == "***":
+            if env_value == SECRET_MASK:
                 previous = (existing or {}).get("env_vars", {})
                 if key not in previous:
                     raise ValueError("Unknown masked environment variable")
@@ -61,7 +64,7 @@ def normalize_runtime_config(value: Any, existing: dict | None = None) -> dict[s
 
 def mask_runtime_config(value: dict | None) -> dict:
     value = value or {}
-    return {**value, "env_vars": {key: "***" for key in value.get("env_vars", {})}}
+    return {**value, "env_vars": {key: SECRET_MASK for key in value.get("env_vars", {})}}
 
 
 async def build_channel_agent_options(config: dict, user_id: str) -> dict[str, Any] | None:

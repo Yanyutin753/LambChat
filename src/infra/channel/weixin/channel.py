@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 import httpx
 
 from src.infra.channel.base import BaseChannel
+from src.infra.channel.errors import describe_error
 from src.infra.channel.inbox import ChannelInbox
 from src.infra.channel.inbox_worker import InboxWorker
 from src.infra.channel.weixin import provider
@@ -33,6 +34,10 @@ POLL_ERROR_BACKOFF_MAX_SECONDS = 60
 LOCK_RENEW_INTERVAL_SECONDS = 45
 POLL_LOCK_RETRY_SECONDS = 10
 POLL_ERROR_BACKOFF_SECONDS = 5
+# 连续失败到此次数视为持久故障（token 失效、配置错误、游标被拒），需要人工处理：
+# 降级为低频重试并只告警一次，不再每分钟刷屏（issue #1343：两天 3000+ 条）。
+POLL_PERSISTENT_FAILURES = 5
+POLL_PERSISTENT_RETRY_SECONDS = 900
 
 _RENEW_LOCK_LUA = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
@@ -124,6 +129,11 @@ async def _release_poll_lock(
         await redis.eval(_RELEASE_LOCK_LUA, 1, _lock_key(user_id, instance_id), owner)
     except Exception as e:
         logger.debug("weixin poll lock release failed: %s", e)
+
+
+async def _backoff_sleep(seconds: float) -> None:
+    """退避等待（测试可拦截以断言降级节奏）。"""
+    await asyncio.sleep(seconds)
 
 
 class PollLeaseLostError(RuntimeError):
@@ -248,19 +258,58 @@ class WeixinChannel(BaseChannel):
 
     async def _consume_loop(self) -> None:
         backoff = POLL_ERROR_BACKOFF_SECONDS
+        consecutive = 0
         while self._running:
             await self._check_poll_owner()
             try:
                 await self._consume_once()
+                if consecutive:
+                    logger.info(
+                        "weixin poll recovered after %d consecutive failures (user %s)",
+                        consecutive,
+                        self.config.user_id,
+                    )
                 backoff = POLL_ERROR_BACKOFF_SECONDS
+                consecutive = 0
             except PollLeaseLostError:
                 raise
             except Exception as exc:
-                logger.warning(
-                    "weixin poll error (user %s): %s", self.config.user_id, type(exc).__name__
-                )
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, POLL_ERROR_BACKOFF_MAX_SECONDS)
+                consecutive += 1
+                self._log_poll_error(exc, consecutive)
+                await _backoff_sleep(backoff)
+                if consecutive >= POLL_PERSISTENT_FAILURES:
+                    backoff = POLL_PERSISTENT_RETRY_SECONDS
+                else:
+                    backoff = min(backoff * 2, POLL_ERROR_BACKOFF_MAX_SECONDS)
+
+    def _log_poll_error(self, exc: Exception, consecutive: int) -> None:
+        """首次失败带可诊断详情；持续失败只告警一次，其后按低频节奏提醒。"""
+        detail = describe_error(exc, self.config.bot_token)
+        if consecutive == 1:
+            logger.warning("weixin poll error (user %s): %s", self.config.user_id, detail)
+        elif consecutive == POLL_PERSISTENT_FAILURES:
+            logger.error(
+                "weixin poll has failed %d times in a row (user %s): %s; messages are not "
+                "being received until this is fixed, retrying every %ds",
+                consecutive,
+                self.config.user_id,
+                detail,
+                int(POLL_PERSISTENT_RETRY_SECONDS),
+            )
+        elif consecutive > POLL_PERSISTENT_FAILURES:
+            logger.warning(
+                "weixin poll still failing after %d attempts (user %s): %s",
+                consecutive,
+                self.config.user_id,
+                detail,
+            )
+        else:
+            logger.debug(
+                "weixin poll error (user %s) attempt %d: %s",
+                self.config.user_id,
+                consecutive,
+                detail,
+            )
 
     async def _consume_once(self, storage: Any = None) -> bool:
         """拉一批消息并持久化；返回是否收到消息（供测试注入 storage）。"""

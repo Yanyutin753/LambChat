@@ -40,12 +40,49 @@ async def test_disconnected_reply_stream_is_retried_not_completed(monkeypatch, d
         "src.infra.session.dual_writer.get_dual_writer",
         lambda: SimpleNamespace(read_from_redis=events),
     )
+    # The run is still alive on another executor: its reply is worth waiting for.
+    durable_state.metadata = {"current_run_id": "r", "task_status": "running"}
+    monkeypatch.setattr(
+        "src.infra.task.heartbeat.TaskHeartbeat.is_stale", AsyncMock(return_value=False)
+    )
     token = current_delivery.set(SimpleNamespace(checkpoint={}))
     try:
         with pytest.raises(RuntimeError, match="ended"):
             [event async for event in read_channel_events("s", "r")]
     finally:
         current_delivery.reset(token)
+
+
+async def test_terminal_run_with_a_disconnected_stream_settles_instead_of_looping(
+    monkeypatch, durable_state
+):
+    from src.infra.channel.inbox_worker import current_delivery
+    from src.infra.channel.recovery import read_channel_events
+
+    chunk = {"event_type": "message:chunk", "data": {"content": "partial"}}
+
+    async def events(*args):
+        yield chunk
+
+    monkeypatch.setattr(
+        "src.infra.session.dual_writer.get_dual_writer",
+        lambda: SimpleNamespace(read_from_redis=events),
+    )
+    # issue #1343: nothing more will happen for this run, so the inbox must not
+    # keep the conversation blocked waiting for a reply that cannot arrive.
+    durable_state.metadata = {
+        "current_run_id": "r",
+        "task_status": "failed",
+        "task_recoverable": False,
+    }
+    manager = SimpleNamespace(_resume_interrupted_run=AsyncMock())
+    monkeypatch.setattr("src.infra.task.manager.get_task_manager", lambda: manager)
+    token = current_delivery.set(SimpleNamespace(checkpoint={}))
+    try:
+        assert [event async for event in read_channel_events("s", "r")] == [chunk]
+    finally:
+        current_delivery.reset(token)
+    manager._resume_interrupted_run.assert_not_awaited()
 
 
 async def test_completed_replay_ignores_terminal_events_before_last_resume(monkeypatch):
@@ -290,11 +327,57 @@ async def test_recoverable_error_waits_for_fresh_executor(monkeypatch, durable_s
     monkeypatch.setattr("src.infra.task.manager.get_task_manager", lambda: manager)
     token = current_delivery.set(SimpleNamespace(checkpoint={"reattached": True}))
     try:
-        with pytest.raises(RuntimeError, match="recover"):
+        with pytest.raises(RuntimeError, match="active elsewhere"):
             [event async for event in read_channel_events("s", "r")]
         manager._resume_interrupted_run.assert_not_awaited()
     finally:
         current_delivery.reset(token)
+
+
+async def test_refused_resume_does_not_keep_the_inbox_on_a_dead_run(monkeypatch, durable_state):
+    from src.infra.channel.inbox_worker import current_delivery
+    from src.infra.channel.recovery import _recover_channel_run, read_channel_events
+
+    error_event = {"event_type": "error", "data": {"message": "Resume attempts exhausted"}}
+    durable_state.events = [error_event]
+    durable_state.metadata = {
+        "current_run_id": "r",
+        "task_status": "failed",
+        "task_recoverable": True,
+    }
+
+    async def refuse(*_args, **_kwargs):
+        # The real resume marks the run terminally failed when the retry limit is hit.
+        durable_state.metadata.update(task_status="failed", task_recoverable=False)
+        return {"success": False, "message": "恢复次数已达上限，任务已终止"}
+
+    manager = SimpleNamespace(_resume_interrupted_run=AsyncMock(side_effect=refuse))
+    monkeypatch.setattr("src.infra.task.manager.get_task_manager", lambda: manager)
+    token = current_delivery.set(SimpleNamespace(checkpoint={"reattached": True}))
+    try:
+        assert await _recover_channel_run("s", "r", error=True) == "done"
+        # The stored error is delivered once instead of retrying "recovering" forever.
+        assert [event async for event in read_channel_events("s", "r")] == [error_event]
+    finally:
+        current_delivery.reset(token)
+
+
+async def test_refused_resume_waits_while_the_run_can_still_recover(monkeypatch, durable_state):
+    from src.infra.channel.recovery import _recover_channel_run
+
+    durable_state.metadata = {
+        "current_run_id": "r",
+        "task_status": "failed",
+        "task_recoverable": True,
+    }
+    # e.g. executor at capacity: the claim is restored and a later attempt can succeed.
+    manager = SimpleNamespace(
+        _resume_interrupted_run=AsyncMock(return_value={"success": False, "message": "busy"})
+    )
+    monkeypatch.setattr("src.infra.task.manager.get_task_manager", lambda: manager)
+
+    assert await _recover_channel_run("s", "r", error=False) == "live"
+    manager._resume_interrupted_run.assert_awaited_once()
 
 
 async def test_waiting_human_run_is_not_automatically_resumed(monkeypatch, durable_state):
@@ -303,7 +386,7 @@ async def test_waiting_human_run_is_not_automatically_resumed(monkeypatch, durab
     durable_state.metadata = {"current_run_id": "r", "task_status": "waiting_human"}
     manager = SimpleNamespace(_resume_interrupted_run=AsyncMock())
     monkeypatch.setattr("src.infra.task.manager.get_task_manager", lambda: manager)
-    assert not await _recover_channel_run("s", "r", error=False)
+    assert await _recover_channel_run("s", "r", error=False) == "done"
     manager._resume_interrupted_run.assert_not_awaited()
 
 

@@ -5,6 +5,7 @@ Supports multiple channel types and multiple instances per channel type.
 """
 
 import inspect
+from typing import Any
 
 from fastapi import APIRouter, Depends
 
@@ -14,6 +15,7 @@ from src.infra.async_utils.blocking import run_blocking_io
 from src.infra.channel.channel_storage import ChannelStorage
 from src.infra.channel.pubsub import publish_channel_config_changed
 from src.infra.channel.registry import get_registry
+from src.infra.channel.runtime import SECRET_MASK
 from src.infra.logging import get_logger
 from src.infra.role.storage import RoleStorage
 from src.kernel.errors import AppError, ErrorCode
@@ -39,6 +41,16 @@ CHANNEL_LIST_MAX_ITEMS = 200
 async def get_channel_storage() -> ChannelStorage:
     """Dependency to get ChannelStorage"""
     return ChannelStorage()
+
+
+def _is_untouched_secret(value: Any) -> bool:
+    """Whether a submitted sensitive field means "keep the stored credential".
+
+    The form echoes the display mask for a secret the user did not retype. Saving
+    the mask in its place replaced a working token with ``***`` and left the
+    channel polling with a credential that can never succeed (issue #1343).
+    """
+    return not value or value == SECRET_MASK
 
 
 async def _validate_agent_id(agent_id: str | None, user: TokenPayload) -> None:
@@ -326,6 +338,13 @@ async def create_channel_instance(
     metadata = channel_class.get_metadata()
     from src.api.routes.chat_configuration import validate_chat_configuration
 
+    # A mask is only meaningful as "unchanged"; a new instance has nothing to keep.
+    if any(
+        field.get("sensitive") and data.config.get(field["name"]) == SECRET_MASK
+        for field in metadata.get("config_fields", [])
+    ):
+        raise AppError(ErrorCode.CHANNEL_ERROR, message="Masked placeholder is not a valid secret")
+
     validate_chat_configuration(registry, channel_type, data.config)
 
     from src.api.routes.channel_runtime_configuration import validate_runtime_configuration
@@ -400,11 +419,10 @@ async def update_channel_instance(
     if not existing:
         raise AppError(ErrorCode.CHANNEL_INSTANCE_NOT_FOUND)
 
-    # Merge configs: keep existing values for empty sensitive fields
+    # Merge configs: an empty or masked sensitive field keeps the stored value
     merged_config = {**existing, **data.config}
     for field in metadata.get("config_fields", []):
-        if field.get("sensitive") and not data.config.get(field["name"]):
-            # Keep existing value for empty sensitive fields
+        if field.get("sensitive") and _is_untouched_secret(data.config.get(field["name"])):
             merged_config[field["name"]] = existing.get(field["name"])
 
     from src.api.routes.chat_configuration import validate_chat_configuration
