@@ -44,8 +44,19 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Account-level failures that a retry on this pod cannot fix right now: two in a
+# row open a cooldown. Once it expires exactly one probe goes through, and a
+# failed probe lengthens the next cooldown (issue #1337: 429/5xx used to reset
+# the streak, so every run paid the same failed calls before falling back).
+_ACCOUNT_FAILURE_THRESHOLD = 2
+_ACCOUNT_AUTH_COOLDOWN_SECONDS = 600.0
+# Rate-limit windows and gateway blips are short: start small, double while the
+# probe keeps failing, and never exceed the credential cooldown.
+_ACCOUNT_TRANSIENT_COOLDOWN_SECONDS = 60.0
+
 # shortcut: cooldown is process-local; use shared state if cross-worker probes remain costly.
-_account_failures: OrderedDict[str, tuple[int, float]] = OrderedDict()
+# key -> (consecutive failures, cooldown deadline on the monotonic clock, last failure context)
+_account_failures: OrderedDict[str, tuple[int, float, str]] = OrderedDict()
 
 
 def _account_failure_key(model: Any) -> str | None:
@@ -71,14 +82,49 @@ def _account_failure_key(model: Any) -> str | None:
     return hashlib.sha256(repr(values).encode()).hexdigest()
 
 
-def _account_failure_count(key: str | None) -> int:
+def _account_failure_kind(exc: BaseException) -> str | None:
+    """``auth`` for 401/402, ``transient`` for 429/5xx, None when the failure is not account-level."""
+    status = _error_status(exc)
+    if status in (401, 402):
+        return "auth"
+    if status == 429 or (status is not None and 500 <= status < 600):
+        return "transient"
+    return None
+
+
+def _account_cooldown_seconds(kind: str, failures: int) -> float:
+    if kind == "auth":
+        return _ACCOUNT_AUTH_COOLDOWN_SECONDS
+    return min(
+        _ACCOUNT_TRANSIENT_COOLDOWN_SECONDS * 2 ** (failures - _ACCOUNT_FAILURE_THRESHOLD),
+        _ACCOUNT_AUTH_COOLDOWN_SECONDS,
+    )
+
+
+def _account_cooldown(key: str | None) -> tuple[int, float, str] | None:
+    """(failures, seconds left, last failure context) while the channel is cooling down."""
     if key is None:
-        return 0
-    count, expires = _account_failures.get(key, (0, 0.0))
-    if expires <= monotonic():
-        _account_failures.pop(key, None)
-        return 0
-    return count
+        return None
+    failures, expires, last_failure = _account_failures.get(key, (0, 0.0, ""))
+    remaining = expires - monotonic()
+    if failures < _ACCOUNT_FAILURE_THRESHOLD or remaining <= 0:
+        return None
+    return failures, remaining, last_failure
+
+
+def _record_account_failure(key: str | None, exc: BaseException, model: Any) -> None:
+    kind = _account_failure_kind(exc)
+    if key is None or kind is None:
+        # Unrelated failures (timeouts, invalid output) neither count nor reset the streak.
+        return
+    failures = _account_failures.get(key, (0, 0.0, ""))[0] + 1
+    cooldown = (
+        _account_cooldown_seconds(kind, failures) if failures >= _ACCOUNT_FAILURE_THRESHOLD else 0.0
+    )
+    _account_failures[key] = (failures, monotonic() + cooldown, model_failure_context(model, exc))
+    _account_failures.move_to_end(key)
+    while len(_account_failures) > 256:
+        _account_failures.popitem(last=False)
 
 
 def _is_retryable_error(exc: Exception) -> bool:
@@ -257,13 +303,15 @@ class ModelFallbackMiddleware(AgentMiddleware):
         reason: str,
         *,
         error: BaseException | None = None,
+        announce: bool = True,
     ) -> ModelResponse[ResponseT]:
-        logger.warning(
-            "[ModelFallback] Primary model failed: %s (%s) — falling back to %s",
-            reason,
-            model_failure_context(request.model, error),
-            self._fallback_model,
-        )
+        if announce:
+            logger.warning(
+                "[ModelFallback] Primary model failed: %s (%s) — falling back to %s",
+                reason,
+                model_failure_context(request.model, error),
+                self._fallback_model,
+            )
 
         fallback_llm = await self._get_fallback_llm()
         new_request = request.override(model=fallback_llm)
@@ -342,24 +390,27 @@ class ModelFallbackMiddleware(AgentMiddleware):
     ) -> ModelResponse[ResponseT]:
         self._schedule_prewarm()
         account_key = _account_failure_key(request.model)
-        if _account_failure_count(account_key) >= 2:
-            return await self._invoke_fallback(request, handler, "account_failure_cooldown")
+        cooldown = _account_cooldown(account_key)
+        if cooldown is not None:
+            failures, remaining, last_failure = cooldown
+            # Skips cost nothing: logged apart from the paid failures they prevent.
+            logger.warning(
+                "[ModelFallback] Primary model skipped: account_failure_cooldown "
+                "failures=%d remaining=%.0fs (%s) — falling back to %s",
+                failures,
+                remaining,
+                last_failure,
+                self._fallback_model,
+            )
+            return await self._invoke_fallback(
+                request, handler, "account_failure_cooldown", announce=False
+            )
         try:
             response = await handler(request)
         except Exception as exc:
             if is_quota_error(exc):
                 raise
-            if account_key is not None:
-                if _error_status(exc) in (401, 402):
-                    _account_failures[account_key] = (
-                        _account_failure_count(account_key) + 1,
-                        monotonic() + 600,
-                    )
-                    _account_failures.move_to_end(account_key)
-                    while len(_account_failures) > 256:
-                        _account_failures.popitem(last=False)
-                else:
-                    _account_failures.pop(account_key, None)
+            _record_account_failure(account_key, exc, request.model)
             return await self._invoke_fallback(request, handler, type(exc).__name__, error=exc)
 
         if account_key is not None:
