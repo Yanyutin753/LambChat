@@ -1329,3 +1329,113 @@ async def test_stop_ends_a_reactive_trace_window(monkeypatch: pytest.MonkeyPatch
     await monitor.stop()
 
     assert tracemalloc_calls.stopped == 1
+
+
+# ── Idle heap trim (#1187: RSS never falls back after a peak) ───────────────────
+
+
+class _FakeLibc:
+    def __init__(self, available: bool = True) -> None:
+        self.available = available
+        self.calls = 0
+
+    def malloc_trim(self, _pad: int) -> int:
+        self.calls += 1
+        return 1
+
+
+def _idle_series(memory_module, monkeypatch, rss_values, *, counts, libc=None, enabled=True):
+    monkeypatch.setattr(memory_module.settings, "MEMORY_MONITOR_IDLE_TRIM", enabled, raising=False)
+    monitor = _sample_series(memory_module, rss_values, **counts)
+    fake_libc = libc if libc is not None else _FakeLibc()
+    monkeypatch.setattr(
+        memory_module,
+        "_load_malloc_trim",
+        lambda: fake_libc.malloc_trim if fake_libc.available else None,
+    )
+    return monitor, fake_libc
+
+
+@pytest.mark.asyncio
+async def test_idle_process_above_its_window_start_gets_its_heap_trimmed(monkeypatch, caplog):
+    from src.infra.monitoring import memory as memory_module
+
+    monitor, libc = _idle_series(
+        memory_module,
+        monkeypatch,
+        [100, 150, 230, 230],
+        counts={"active_runs": 0, "queued_runs": 0},
+    )
+
+    with caplog.at_level("INFO", logger="src.infra.monitoring.memory"):
+        await monitor._sample_once()
+        await monitor._sample_once()
+        assert libc.calls == 0  # below min_samples_for_alert: not enough evidence yet
+        await monitor._sample_once()
+        assert libc.calls == 1
+        await monitor._sample_once()  # ten minutes later: inside the trim cooldown
+
+    assert libc.calls == 1
+    assert "idle heap trim" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_busy_process_is_never_trimmed(monkeypatch):
+    from src.infra.monitoring import memory as memory_module
+
+    monitor, libc = _idle_series(
+        memory_module,
+        monkeypatch,
+        [100, 150, 230, 260, 290],
+        counts={"active_runs": 1, "queued_runs": 0},
+    )
+    for _ in range(5):
+        await monitor._sample_once()
+
+    assert libc.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_idle_trim_waits_for_the_cooldown_and_backs_off_when_useless(monkeypatch):
+    from src.infra.monitoring import memory as memory_module
+
+    monitor, libc = _idle_series(
+        memory_module,
+        monkeypatch,
+        [100, 150, 230, 230, 230, 230, 230, 230, 230, 230],
+        counts={"active_runs": 0, "queued_runs": 0},
+    )
+    # RSS as sampled never changes, so every trim looks useless and the wait doubles:
+    # trims at :20, :40 and :80 instead of one every ten minutes.
+    for _ in range(10):
+        await monitor._sample_once()
+
+    assert libc.calls == 3
+    assert monitor._idle_trim_cooldown == 3600
+
+
+@pytest.mark.asyncio
+async def test_idle_trim_is_skipped_without_glibc_or_when_disabled(monkeypatch):
+    from src.infra.monitoring import memory as memory_module
+
+    monitor, libc = _idle_series(
+        memory_module,
+        monkeypatch,
+        [100, 150, 230, 230],
+        counts={"active_runs": 0, "queued_runs": 0},
+        libc=_FakeLibc(available=False),
+    )
+    for _ in range(4):
+        await monitor._sample_once()
+    assert libc.calls == 0
+
+    monitor, libc = _idle_series(
+        memory_module,
+        monkeypatch,
+        [100, 150, 230, 230],
+        counts={"active_runs": 0, "queued_runs": 0},
+        enabled=False,
+    )
+    for _ in range(4):
+        await monitor._sample_once()
+    assert libc.calls == 0

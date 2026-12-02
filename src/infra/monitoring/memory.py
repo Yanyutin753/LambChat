@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import gc
 import os
 import tracemalloc
@@ -25,6 +26,10 @@ logger = get_logger(__name__)
 
 _BLOCKING_SAMPLE_TIMEOUT_SECONDS = 10.0
 _ALERT_AGGREGATION_WINDOW_SECONDS = 24 * 3600.0
+_IDLE_TRIM_COOLDOWN_SECONDS = 600.0
+_IDLE_TRIM_MAX_COOLDOWN_SECONDS = 3600.0
+# A trim that frees less than this share of RSS is not worth repeating soon.
+_IDLE_TRIM_MIN_GAIN = 0.02
 
 
 def _cgroup_memory() -> dict[str, int]:
@@ -52,6 +57,14 @@ def _memory_pressure(sample: dict[str, Any]) -> bool:
         and isinstance(current, int)
         and current >= maximum * 0.85
     )
+
+
+def _load_malloc_trim():
+    """glibc's ``malloc_trim``, or None where there is no such call (musl, macOS, Windows)."""
+    try:
+        return ctypes.CDLL("libc.so.6").malloc_trim
+    except (OSError, AttributeError):
+        return None
 
 
 def _format_trace_location(trace: tracemalloc.Frame) -> str:
@@ -145,6 +158,9 @@ class MemoryMonitor:
         self._reactive: dict[str, Any] | None = None
         self._reactive_not_before: datetime | None = None
         self._reactive_started_tracemalloc = False
+        self.idle_trim_enabled = settings.MEMORY_MONITOR_IDLE_TRIM
+        self._idle_trim_at: datetime | None = None
+        self._idle_trim_cooldown = _IDLE_TRIM_COOLDOWN_SECONDS
 
     async def _run_monitor_blocking(
         self, func, *, timeout: float = _BLOCKING_SAMPLE_TIMEOUT_SECONDS
@@ -277,6 +293,7 @@ class MemoryMonitor:
                         " ".join(alert_parts),
                     )
             await self._advance_reactive_trace_locked(sample, emitted_alert)
+            await self._maybe_trim_idle_heap_locked(sample)
             distributed_snapshot = await self._build_distributed_snapshot_locked()
 
         await self._publish_distributed_snapshot(distributed_snapshot)
@@ -447,6 +464,56 @@ class MemoryMonitor:
         rss_series = [sample["rss_bytes"] for sample in self._history]
         # A small GC dip must not erase a sustained rise near the window's high-water mark.
         return max(rss_series) - rss_series[-1] <= self.leak_threshold_bytes / 4
+
+    async def _maybe_trim_idle_heap_locked(self, sample: dict[str, Any]) -> None:
+        """Hand free heap pages back to the OS once a peak is over.
+
+        CPython and glibc keep freed memory for reuse, so RSS ratchets up with
+        every peak and never falls back while idle (#1187). glibc can at least
+        return the pages that are free right now; the log line shows what that
+        was worth on this workload, and a useless trim halves the frequency.
+        """
+        if not self.idle_trim_enabled or len(self._history) < self.min_samples_for_alert:
+            return
+        now = sample["timestamp"]
+        if (
+            self._idle_trim_at is not None
+            and (now - self._idle_trim_at).total_seconds() < self._idle_trim_cooldown
+        ):
+            return
+        if sample.get("active_runs") != 0 or sample.get("queued_runs") != 0:
+            return
+        if sample["rss_bytes"] - self._history[0]["rss_bytes"] < self.leak_threshold_bytes:
+            return
+        trim = _load_malloc_trim()
+        if trim is None:
+            self.idle_trim_enabled = False
+            return
+        before = int(sample["rss_bytes"])
+        await self._run_monitor_blocking(lambda: trim(0))
+        self._idle_trim_at = now
+        after = self._current_rss()
+        gain = (before - after) / before if after is not None and before else 0.0
+        if gain >= _IDLE_TRIM_MIN_GAIN:
+            self._idle_trim_cooldown = _IDLE_TRIM_COOLDOWN_SECONDS
+        else:
+            self._idle_trim_cooldown = min(
+                self._idle_trim_cooldown * 2, _IDLE_TRIM_MAX_COOLDOWN_SECONDS
+            )
+        logger.info(
+            "[MemoryMonitor] idle heap trim rss_before=%s rss_after=%s next_in=%ss",
+            _format_bytes_as_mb(before),
+            _format_bytes_as_mb(after) if after is not None else "unknown",
+            int(self._idle_trim_cooldown),
+        )
+
+    def _current_rss(self) -> int | None:
+        if self._process is None:
+            return None
+        try:
+            return int(self._process.memory_info().rss)
+        except Exception:
+            return None
 
     def _should_emit_alert(
         self, now: datetime, *, rss: int | None = None, pressure: bool = False
