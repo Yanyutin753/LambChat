@@ -233,6 +233,11 @@ class Settings(BaseSettings):
     MEMORY_MONITOR_TOP_STATS_LIMIT: int = 8
     MEMORY_MONITOR_GC_OBJECT_LIMIT: int = 10
     MEMORY_MONITOR_HEAVY_DIAGNOSTICS: bool = False
+    # 重诊断关闭时，增长告警自动开一段 tracemalloc 窗口取证（只追踪窗口内的新分配，
+    # 到期或拿到增长证据即关，并按冷却期限制开启频率；#1217/#1244 的 OOM 前取证）
+    MEMORY_MONITOR_REACTIVE_DIAGNOSTICS: bool = True
+    MEMORY_MONITOR_REACTIVE_WINDOW_SECONDS: float = 900.0
+    MEMORY_MONITOR_REACTIVE_COOLDOWN_SECONDS: float = 3600.0
 
     # Long-term Storage Settings
     ENABLE_POSTGRES_STORAGE: bool = False
