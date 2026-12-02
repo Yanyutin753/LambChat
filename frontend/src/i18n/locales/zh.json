@@ -3707,6 +3707,12 @@
     "CHECKPOINT_PG_POOL_MIN_SIZE": "检查点 PostgreSQL 连接池最小大小",
     "CHECKPOINT_PG_PORT": "检查点存储的 PostgreSQL 端口",
     "CHECKPOINT_PG_USER": "检查点存储的 PostgreSQL 用户名。留空使用 POSTGRES_USER。",
+    "BOXD_API_KEY": "boxd API 密钥（使用 `boxd auth keys create` 创建）",
+    "BOXD_ORG": "新建机器所属的 boxd 组织（留空则使用 API 密钥所属组织）",
+    "BOXD_REGION": "新建机器所在的 boxd 区域，例如 fra 或 nyc（留空使用默认区域）",
+    "BOXD_SNAPSHOT": "可选：用于创建机器的 boxd 快照（预先准备好的工作区）",
+    "BOXD_NAME_PREFIX": "boxd 机器名称前缀",
+    "BOXD_TIMEOUT": "boxd 命令默认超时时间（秒）",
     "CUBE_API_URL": "CubeSandbox API 地址，例如 http://127.0.0.1:13000",
     "CUBE_AUTO_PAUSE": "超时时自动暂停 CubeSandbox 沙箱而非销毁",
     "CUBE_AUTO_RESUME": "下次连接时自动恢复已暂停的 CubeSandbox 沙箱",
@@ -4507,6 +4513,7 @@
     "title": "技能"
   },
   "subcategories": {
+    "boxd": "boxd",
     "code": "代码解释器",
     "cubesandbox": "Cube 沙箱",
     "extraction": "会话提取",

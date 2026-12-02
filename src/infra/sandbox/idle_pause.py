@@ -49,7 +49,7 @@ _ACTIVE_TASK_STATUSES = frozenset(
 )
 
 # 只有带暂停语义的云端平台参与（local 无沙箱池，daytona 走自身 auto-delete）
-_IDLE_PAUSE_PLATFORMS = frozenset({"e2b", "cubesandbox"})
+_IDLE_PAUSE_PLATFORMS = frozenset({"e2b", "cubesandbox", "boxd"})
 
 # 触发空闲暂停检查的 run 终态（waiting_human 有意包含：等人期间暂停，恢复无感）
 IDLE_PAUSE_TRIGGER_STATUSES = frozenset(

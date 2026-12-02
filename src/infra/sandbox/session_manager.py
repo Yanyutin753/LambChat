@@ -1,14 +1,14 @@
 """
 User-Sandbox 绑定管理器
 
-管理 User 与 Sandbox 的绑定关系，支持 Daytona、E2B 和 CubeSandbox 平台。
+管理 User 与 Sandbox 的绑定关系，支持 Daytona、E2B、CubeSandbox 和 boxd 平台。
 - 沙箱绑定关系存储在 MongoDB user_sandbox_bindings 集合中
 - 每个用户对应一个沙箱，跨 session 共享
 - 沙箱在空闲时自动 stop/archive (Daytona) 或超时销毁 (E2B)
 - 使用 deepagents.CompositeBackend 组合 Sandbox 和 Skills Store
 
 平台特定的生命周期逻辑分别放在 _daytona_helpers、_e2b_helpers、
-_cubesandbox_helpers 模块中，通过 mixin 组合到本类。
+_cubesandbox_helpers、_boxd_helpers 模块中，通过 mixin 组合到本类。
 """
 
 import asyncio
@@ -50,9 +50,11 @@ from ._adapters import (
     RESUMABLE_STATES,
     TRANSITIONAL_STATES,
     UNAVAILABLE_STATES,
+    BoxdSandboxAdapter,
     CubeSandboxAdapter,
     E2BSandboxAdapter,
 )
+from ._boxd_helpers import _BoxdMixin
 from ._cubesandbox_helpers import _CubeSandboxMixin
 from ._daytona_helpers import _DaytonaMixin
 from ._e2b_helpers import _E2BMixin
@@ -82,7 +84,7 @@ class SandboxPeekError(Exception):
         super().__init__(reason)
 
 
-class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin):
+class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin, _BoxdMixin):
     """管理 User 与 Sandbox 的绑定关系（每个用户一个沙箱，跨 session 共享）"""
 
     _index_task: asyncio.Task[None] | None = None
@@ -92,6 +94,7 @@ class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin):
         self._daytona_client: Optional["Daytona"] = None
         self._e2b_adapter: Optional[E2BSandboxAdapter] = None
         self._cube_adapter: Optional[CubeSandboxAdapter] = None
+        self._boxd_adapter: Optional[BoxdSandboxAdapter] = None
         self._active_platform: str = ""
         self._collection: Any = None
         self._cache: OrderedDict[str, tuple[str, CompositeBackend, object | None]] = OrderedDict()
@@ -104,6 +107,8 @@ class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin):
             self._e2b_adapter = self._build_e2b_adapter()
         elif self._active_platform == "cubesandbox":
             self._cube_adapter = self._build_cube_adapter()
+        elif self._active_platform == "boxd":
+            self._boxd_adapter = self._build_boxd_adapter()
 
     @staticmethod
     def _build_e2b_adapter() -> E2BSandboxAdapter:
@@ -129,6 +134,16 @@ class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin):
             auto_resume=getattr(settings, "CUBE_AUTO_RESUME", True),
         )
 
+    @staticmethod
+    def _build_boxd_adapter() -> BoxdSandboxAdapter:
+        return BoxdSandboxAdapter(
+            api_key=settings.BOXD_API_KEY,
+            org=settings.BOXD_ORG,
+            region=settings.BOXD_REGION,
+            snapshot=settings.BOXD_SNAPSHOT,
+            name_prefix=settings.BOXD_NAME_PREFIX,
+        )
+
     def _sync_platform_adapters(self) -> None:
         """平台热切换立即生效。
 
@@ -151,12 +166,16 @@ class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin):
             self._e2b_adapter = None
         if platform != "cubesandbox":
             self._cube_adapter = None
+        if platform != "boxd":
+            self._boxd_adapter = None
         self._cache.clear()
         self._active_platform = platform
         if platform == "e2b" and self._e2b_adapter is None:
             self._e2b_adapter = self._build_e2b_adapter()
         elif platform == "cubesandbox" and self._cube_adapter is None:
             self._cube_adapter = self._build_cube_adapter()
+        elif platform == "boxd" and self._boxd_adapter is None:
+            self._boxd_adapter = self._build_boxd_adapter()
 
     # ── Infrastructure / state plumbing ─────────────────────────────
 
@@ -237,7 +256,7 @@ class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin):
         if not settings.ENABLE_SANDBOX:
             return {"platform": None, "state": "disabled"}
         platform = self._binding_platform()
-        if platform not in ("e2b", "daytona", "cubesandbox"):
+        if platform not in ("e2b", "daytona", "cubesandbox", "boxd"):
             return {"platform": platform, "state": "disabled"}
         binding = await self._get_binding(user_id) or {}
         state = (binding or {}).get("sandbox_state") if binding else None
@@ -369,6 +388,21 @@ class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin):
             routes={"/skills/": create_skills_backend(user_id=user_id)},
         )
 
+    def _scope_boxd_backend(
+        self,
+        provider_obj: object,
+        user_id: str,
+        work_dir: str,
+    ) -> CompositeBackend:
+        from src.infra.backend.boxd import BoxdBackend, BoxdMachine
+
+        assert isinstance(provider_obj, BoxdMachine)
+        return AuthorizedCompositeBackend(
+            user_id=user_id,
+            default=BoxdBackend(machine=provider_obj, work_dir=work_dir),
+            routes={"/skills/": create_skills_backend(user_id=user_id)},
+        )
+
     def _share_async_connection(self, scoped, user_id: str, provider_obj: object) -> None:
         from src.infra.backend.e2b import E2BBackend
 
@@ -386,6 +420,8 @@ class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin):
         platform = self._binding_platform()
         if platform == "e2b":
             raise RuntimeError("E2B beta volumes do not support reliable workspace file locking")
+        if platform == "boxd":
+            raise RuntimeError("boxd machines keep their own disk; persistent volumes are not used")
         name = (
             "lambchat-"
             + hashlib.sha256(f"{settings.MONGODB_DB}:{user_id}".encode()).hexdigest()[:40]
@@ -585,6 +621,8 @@ class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin):
             return await self._get_or_create_e2b(session_id, user_id, create=create)
         if self._cube_adapter:
             return await self._get_or_create_cubesandbox(session_id, user_id, create=create)
+        if self._boxd_adapter:
+            return await self._get_or_create_boxd(session_id, user_id, create=create)
 
         lock = self._get_user_lock(user_id)
 
@@ -728,6 +766,8 @@ class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin):
             return await self._stop_e2b(user_id)
         if self._cube_adapter:
             return await self._stop_cubesandbox(user_id)
+        if self._boxd_adapter:
+            return await self._stop_boxd(user_id)
 
         lock = self._get_user_lock(user_id)
 

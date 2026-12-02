@@ -5,7 +5,7 @@
 Events / AppleScript**——无人值守场景下 TCC 弹窗无人可点会永久卡死。
 
 链路：agent 工具 → 本地 relay(dispatch_local_call)→ daemon cua_ops。
-云端沙箱（e2b/daytona/cubesandbox）无此能力；只有本地档且机器在线时暴露。
+云端沙箱（e2b/daytona/cubesandbox/boxd）无此能力；只有本地档且机器在线时暴露。
 """
 
 from __future__ import annotations

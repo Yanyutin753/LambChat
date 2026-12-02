@@ -1,10 +1,11 @@
 """
 Sandbox 模块
 
-提供统一的 Sandbox 管理，支持 Daytona、E2B 平台。
+提供统一的 Sandbox 管理，支持 Daytona、E2B、CubeSandbox、boxd 平台。
 """
 
 from .base import (
+    BoxdConfig,
     DaytonaConfig,
     E2BConfig,
     SandboxConfig,
@@ -23,6 +24,7 @@ __all__ = [
     "SandboxConfig",
     "DaytonaConfig",
     "E2BConfig",
+    "BoxdConfig",
     # 工厂
     "SandboxFactory",
     "get_sandbox_config_from_settings",

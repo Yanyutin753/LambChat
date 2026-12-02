@@ -264,7 +264,7 @@ class Settings(BaseSettings):
     SANDBOX_PLATFORM: str = "daytona"
     # Opt in only after verifying the provider's mounted filesystem semantics.
     SANDBOX_PERSISTENT_VOLUME_PLATFORMS: str = ""
-    # 对话轮终态后无进行中对话需要沙箱时自动暂停云端沙箱（e2b/cubesandbox）
+    # 对话轮终态后无进行中对话需要沙箱时自动暂停云端沙箱（e2b/cubesandbox/boxd）
     SANDBOX_PAUSE_WHEN_IDLE: bool = True
     SANDBOX_LOCAL_ACK_TIMEOUT: int = 30  # 本地沙箱 daemon ACK 超时（秒）
     SANDBOX_LOCAL_EXEC_TIMEOUT: int = 120  # 本地沙箱执行总超时（秒）
@@ -304,6 +304,14 @@ class Settings(BaseSettings):
     CUBE_REQUEST_TIMEOUT: float = 120.0
     CUBE_AUTO_PAUSE: bool = True
     CUBE_AUTO_RESUME: bool = True
+
+    # boxd Settings
+    BOXD_API_KEY: str = ""
+    BOXD_ORG: str = ""
+    BOXD_REGION: str = ""
+    BOXD_SNAPSHOT: str = ""
+    BOXD_NAME_PREFIX: str = "lambchat"
+    BOXD_TIMEOUT: int = 1800
 
     # Skills Settings
     ENABLE_SKILLS: bool = True
