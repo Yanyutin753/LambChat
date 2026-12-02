@@ -233,9 +233,10 @@ class Settings(BaseSettings):
     MEMORY_MONITOR_TOP_STATS_LIMIT: int = 8
     MEMORY_MONITOR_GC_OBJECT_LIMIT: int = 10
     MEMORY_MONITOR_HEAVY_DIAGNOSTICS: bool = False
-    # 重诊断关闭时，增长告警自动开一段 tracemalloc 窗口取证（只追踪窗口内的新分配，
-    # 到期或拿到增长证据即关，并按冷却期限制开启频率；#1217/#1244 的 OOM 前取证）
-    MEMORY_MONITOR_REACTIVE_DIAGNOSTICS: bool = True
+    # 显式开启后，增长告警自动开一段 tracemalloc 窗口取证（只追踪窗口内的新分配，到期或
+    # 拿到增长证据即关，并按冷却期限制开启频率）。默认关闭：2026-12-02 生产实测，开窗期间
+    # API 分片 8MiB 代理下载 5s→71s，收尾快照占用事件循环超过 10s 阻塞超时。
+    MEMORY_MONITOR_REACTIVE_DIAGNOSTICS: bool = False
     MEMORY_MONITOR_REACTIVE_WINDOW_SECONDS: float = 900.0
     MEMORY_MONITOR_REACTIVE_COOLDOWN_SECONDS: float = 3600.0
     # 进程空闲且 RSS 高于窗口起点时，让 glibc 把空闲堆页还给系统（#1187 RSS 不回落）

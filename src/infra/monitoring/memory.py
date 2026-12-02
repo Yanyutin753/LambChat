@@ -235,7 +235,12 @@ class MemoryMonitor:
                 break
             except Exception as exc:  # pragma: no cover - defensive logging path
                 self._last_error = str(exc)
-                logger.warning("[MemoryMonitor] sampling failed: %s", exc, exc_info=True)
+                logger.warning(
+                    "[MemoryMonitor] sampling failed: %s: %s",
+                    type(exc).__name__,
+                    exc,
+                    exc_info=True,
+                )
 
     async def _sample_once(self) -> None:
         distributed_snapshot: dict[str, Any] | None = None
@@ -536,10 +541,12 @@ class MemoryMonitor:
     ) -> None:
         """Trace allocations for a bounded window opened by a growth alert.
 
-        Heavy diagnostics stay off in production because tracing every
-        allocation is costly, which left OOM kills with no evidence of what grew
-        (#1217, #1244). Only allocations made inside the window are traced, and
-        the window ends as soon as the next alert shows what grew.
+        Opt-in only (MEMORY_MONITOR_REACTIVE_DIAGNOSTICS): measured in production
+        on 2026-12-02, tracing slowed an API pod's proxied 8 MiB download from 5s
+        to 71s while a window was open, and the closing snapshot held the event
+        loop past the blocking timeout. Use it on a dedicated diagnostic instance,
+        not on user-facing processes. Only allocations made inside the window are
+        traced, and the window ends as soon as the next alert shows what grew.
         """
         if self.heavy_diagnostics_enabled or not self.reactive_diagnostics_enabled:
             return
@@ -574,14 +581,37 @@ class MemoryMonitor:
         expired = traced_seconds >= self.reactive_window_seconds
         if not capture and not expired:
             return
-        snapshot = await self._run_monitor_blocking(tracemalloc.take_snapshot)
+        try:
+            snapshot = await self._run_monitor_blocking(tracemalloc.take_snapshot)
+        except asyncio.TimeoutError:
+            # The abandoned snapshot thread keeps tracemalloc's lock and the GIL for
+            # long stretches. Close the window once instead of retrying the snapshot
+            # on every sample, and keep the stop off the event loop: it waits for
+            # that same lock.
+            self._reactive = None
+            self._reactive_not_before = now + timedelta(seconds=self.reactive_cooldown_seconds)
+            try:
+                await self._run_monitor_blocking(self._stop_reactive_tracemalloc)
+            except asyncio.TimeoutError:
+                self._reactive_started_tracemalloc = False
+            logger.warning(
+                "[MemoryMonitor] reactive trace snapshot timed out after %ss; window closed "
+                "without a report, next window not before %s seconds",
+                int(_BLOCKING_SAMPLE_TIMEOUT_SECONDS),
+                int(self.reactive_cooldown_seconds),
+            )
+            return
+        try:
+            object_types = await self._run_monitor_blocking(self._build_object_type_stats)
+        except asyncio.TimeoutError:
+            object_types = []
         report: dict[str, Any] = {
             "captured_at": now.isoformat(),
             "heavy_diagnostics_enabled": False,
             "reason": "reactive_trace",
             "top_growth": self._growth_rows(state["baseline"], snapshot),
             "top_allocations": self._allocation_rows(snapshot),
-            "top_object_types": await self._run_monitor_blocking(self._build_object_type_stats),
+            "top_object_types": object_types,
         }
         self._reactive = None
         self._reactive_not_before = now + timedelta(seconds=self.reactive_cooldown_seconds)

@@ -1439,3 +1439,47 @@ async def test_idle_trim_is_skipped_without_glibc_or_when_disabled(monkeypatch):
     for _ in range(4):
         await monitor._sample_once()
     assert libc.calls == 0
+
+
+# ── Reactive tracing is opt-in; a stuck snapshot must not stall every sample ──────
+
+
+def test_reactive_tracing_is_opt_in() -> None:
+    # Measured in production (2026-12-02): while a window was open on an API pod an
+    # 8 MiB proxied download took 71s instead of 5s, and the closing snapshot held
+    # the loop for more than the 10s blocking timeout.
+    from src.kernel.config.base import Settings
+
+    assert Settings().MEMORY_MONITOR_REACTIVE_DIAGNOSTICS is False
+
+
+@pytest.mark.asyncio
+async def test_snapshot_timeout_closes_the_window_instead_of_stalling_every_sample(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from src.infra.monitoring import memory as memory_module
+
+    tracemalloc_calls = _fake_tracemalloc(monkeypatch, growth=True)
+    monitor = _sample_series(memory_module, [100, 150, 230, 260, 290, 320])
+    run_blocking = monitor._run_monitor_blocking
+    snapshots = {"count": 0}
+
+    async def snapshot_hangs_on_capture(
+        func, *, timeout=memory_module._BLOCKING_SAMPLE_TIMEOUT_SECONDS
+    ):
+        if func is memory_module.tracemalloc.take_snapshot:
+            snapshots["count"] += 1
+            if snapshots["count"] > 1:  # the baseline succeeds, the capture never returns
+                raise asyncio.TimeoutError
+        return await run_blocking(func, timeout=timeout)
+
+    monkeypatch.setattr(monitor, "_run_monitor_blocking", snapshot_hangs_on_capture)
+
+    with caplog.at_level("WARNING", logger="src.infra.monitoring.memory"):
+        for _ in range(6):  # :20 opens the window, :30 times out, :40 and :50 alert again
+            await monitor._sample_once()
+
+    assert snapshots["count"] == 2  # one capture attempt, no retry on later samples
+    assert monitor._reactive is None
+    assert tracemalloc_calls.stopped == 1
+    assert any("snapshot timed out" in message for message in caplog.messages)

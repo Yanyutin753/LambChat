@@ -108,15 +108,18 @@ ARQ 或 IO 线程池并发上限，也不能回收仍被引用的对象。比较
 RSS、任务吞吐及延迟；不能用 `VmData - VmRSS` 推算已释放内存，也不能仅靠重启后下降
 判定泄漏已修复。
 
-重诊断关闭时（生产默认），`MemoryMonitor` 的增长告警会自动打开一段**有上限的
+`MEMORY_MONITOR_REACTIVE_DIAGNOSTICS=true`（默认关闭）可让增长告警自动打开一段**有上限的
 tracemalloc 窗口**取证：只追踪窗口内的新分配，在下一次增长告警或
 `MEMORY_MONITOR_REACTIVE_WINDOW_SECONDS`（默认 900s）到期时关闭，并在日志输出
-`reactive trace window closed ... top_growth=<文件:行> (+MB)`；快照同样进入
+`reactive trace window closed ... top_growth=<文件:行> (+MB)`，快照同时进入
 `/health/memory` 的 `last_alert`。同一进程两次窗口至少间隔
 `MEMORY_MONITOR_REACTIVE_COOLDOWN_SECONDS`（默认 3600s），cgroup 用量已 ≥85% 时不
-开新窗口。RSS 平台期不再每个冷却周期重复告警：需较上次告警再涨 ≥ 阈值的 1/4
-才再次告警，内存压力告警不受影响。设置 `MEMORY_MONITOR_REACTIVE_DIAGNOSTICS=false`
-可关闭。傍晚高峰 worker 被 OOMKill 时，先在告警日志里找 `top_growth`，再决定是否
+开新窗口；收尾快照超过阻塞超时会直接关窗并进入冷却，不会每个采样周期重试。
+
+**只在专门用于诊断的实例上开启，不要开在面向用户的进程上。** 2026-12-02 生产实测：
+API 分片开窗期间，8 MiB 代理下载从 5 秒变成 71 秒；收尾快照占用事件循环超过 10 秒。
+RSS 平台期不再每个冷却周期重复告警：需较上次告警再涨 ≥ 阈值的 1/4 才再次告警，内存
+压力告警不受影响。傍晚高峰 worker 被 OOMKill 时，先在告警日志里找 `top_growth`，再决定是否
 临时开启重诊断。
 
 进程空闲（无活动/排队 run）且 RSS 比采样窗口起点高出至少一个阈值时，`MemoryMonitor` 会调用
