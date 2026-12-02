@@ -43,6 +43,29 @@ def _raw_value(value, key):
     return value.get(key) if isinstance(value, dict) else getattr(value, key, None)
 
 
+def _open_quota_scope(identity, observation, response_receipt, anthropic_usage):
+    """Expose one metered call to the provider hooks; returns tokens for the closer."""
+    return (
+        _active.set(identity),
+        _raw_usage.set(observation),
+        _wire_receipt.set(response_receipt),
+        _anthropic_stream_usage.set(anthropic_usage),
+    )
+
+
+_QUOTA_SCOPE_VARS: tuple[ContextVar[Any], ...] = (
+    _active,
+    _raw_usage,
+    _wire_receipt,
+    _anthropic_stream_usage,
+)
+
+
+def _close_quota_scope(tokens) -> None:
+    for var, token in zip(_QUOTA_SCOPE_VARS, tokens, strict=True):
+        var.reset(token)
+
+
 def _record_raw_usage(usage, fields):
     observation = _raw_usage.get()
     if observation is not None:
@@ -737,35 +760,40 @@ class QuotaChatMixin:
                 yield chunk
             return
         ticket = await self._quota_begin(messages, kwargs)
-        token = _active.set(identity)
         observation: list[bool | None] = [None]
-        raw_token = _raw_usage.set(observation)
         response_receipt: dict = {}
-        wire_token = _wire_receipt.set(response_receipt)
         anthropic_usage: dict[str, Any] = {}
-        anthropic_token = _anthropic_stream_usage.set(anthropic_usage)
         message = None
         completed = False
         received_chunk = False
         error = None
         try:
-            async for chunk in super()._astream(  # type: ignore[misc]
-                messages, stop=stop, run_manager=run_manager, **kwargs
-            ):
-                received_chunk = True
-                if ticket is not None and chunk.message.usage_metadata:
-                    usage = AIMessageChunk(content="", usage_metadata=chunk.message.usage_metadata)
-                    message = usage if message is None else message + usage
+            chunks = aiter(
+                super()._astream(  # type: ignore[misc]
+                    messages, stop=stop, run_manager=run_manager, **kwargs
+                )
+            )
+            while True:
+                tokens = _open_quota_scope(identity, observation, response_receipt, anthropic_usage)
+                try:
+                    try:
+                        chunk = await anext(chunks)
+                    except StopAsyncIteration:
+                        break
+                    received_chunk = True
+                    if ticket is not None and chunk.message.usage_metadata:
+                        usage = AIMessageChunk(
+                            content="", usage_metadata=chunk.message.usage_metadata
+                        )
+                        message = usage if message is None else message + usage
+                finally:
+                    _close_quota_scope(tokens)
                 yield chunk
             completed = True
         except BaseException as exc:
             error = exc
             raise
         finally:
-            _active.reset(token)
-            _raw_usage.reset(raw_token)
-            _wire_receipt.reset(wire_token)
-            _anthropic_stream_usage.reset(anthropic_token)
             message = anthropic_usage.get(
                 "message", message or anthropic_usage.get("partial_message")
             )
