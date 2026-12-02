@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.infra.channel.chat_lease import ChatLease
+from src.infra.channel.errors import describe_error
 from src.infra.channel.inbox import LEASE_SECONDS, ChannelInbox, conversation_key
 from src.infra.logging import get_logger
 
@@ -177,7 +178,7 @@ class InboxWorker:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("Channel inbox delivery failed: %s", type(exc).__name__)
+            logger.warning("Channel inbox delivery failed: %s", describe_error(exc))
             return False
         finally:
             helpers = [task for task in (heartbeat, dispatch) if task is not None]

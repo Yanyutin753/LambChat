@@ -124,7 +124,36 @@ def _latest_attempt(events: list[dict]) -> list[dict]:
     return events[start:]
 
 
-async def _recover_channel_run(session_id: str, run_id: str, *, error: bool) -> bool:
+# Outcome of a recovery attempt for the inbox: it may keep retrying only while the
+# run is moving (RECOVERING) or alive somewhere else (LIVE). DONE means nothing
+# further will happen, so the delivery must settle instead of looping forever
+# on a "recovering" run that never recovers (issue #1343).
+RECOVERING = "recovering"
+LIVE = "live"
+DONE = "done"
+
+# Run states that never recover, in contrast to a failed run that may.
+_SETTLED_STATUSES = {"waiting_human", "cancelling", "cancelled", "completed", "expired"}
+
+
+async def _run_may_still_recover(session_id: str, run_id: str) -> bool:
+    """Whether a later recovery attempt can still succeed for this run."""
+    from src.infra.session.manager import SessionManager
+
+    session = await SessionManager().get_session(session_id)
+    metadata = getattr(session, "metadata", None) or {}
+    if str(metadata.get("current_run_id") or "") != run_id:
+        return False
+    if metadata.get("task_status") in _SETTLED_STATUSES:
+        return False
+    return not (
+        metadata.get("task_recoverable") is False
+        and metadata.get("task_status") in {"failed", "completed", "cancelled"}
+    )
+
+
+async def _recover_channel_run(session_id: str, run_id: str, *, error: bool) -> str:
+    """Recover an interrupted run; see the outcome constants above."""
     from src.infra.session.manager import SessionManager
     from src.infra.task.heartbeat import TaskHeartbeat
     from src.infra.task.manager import get_task_manager
@@ -132,44 +161,49 @@ async def _recover_channel_run(session_id: str, run_id: str, *, error: bool) -> 
     session = await SessionManager().get_session(session_id)
     metadata = getattr(session, "metadata", None) or {}
     if str(metadata.get("current_run_id") or "") != run_id:
-        return False
-    if metadata.get("task_status") in {
-        "waiting_human",
-        "cancelling",
-        "cancelled",
-        "completed",
-        "expired",
-    }:
-        return False
+        return DONE
+    if metadata.get("task_status") in _SETTLED_STATUSES:
+        return DONE
     if (
         error
         and not metadata.get("task_recoverable")
         and metadata.get("task_status")
         not in {"pending", "queued", "starting", "running", "recovering"}
     ):
-        return False
+        return DONE
     if metadata.get("task_recoverable") is False and metadata.get("task_status") in {
         "failed",
         "completed",
         "cancelled",
     }:
-        return False
+        return DONE
     manager = get_task_manager()
     task = getattr(manager, "_tasks", {}).get(run_id)
     if task is not None and not task.done():
-        return error
+        return LIVE
     if not await TaskHeartbeat().is_stale(run_id):
-        return error
+        return LIVE
     if settings.TASK_BACKEND == "arq":
         from arq.jobs import Job, JobStatus
 
         pool = await manager._get_arq_pool()
         if await Job(run_id, pool).status() in {JobStatus.queued, JobStatus.deferred}:
-            return error
+            return LIVE
     # Existing recovery owns the distributed lock, heartbeat recheck, retry
     # limit and original session configuration/trace snapshot.
-    await manager._resume_interrupted_run(session, run_id, "channel_reconnect")
-    return True
+    result = await manager._resume_interrupted_run(session, run_id, "channel_reconnect")
+    if isinstance(result, dict) and result.get("success"):
+        return RECOVERING
+    # The resume also refuses without starting anything: retry limit reached, run
+    # taken over, executor at capacity, claim lost. Only a run that can still be
+    # recovered is worth waiting for.
+    return LIVE if await _run_may_still_recover(session_id, run_id) else DONE
+
+
+def _recovering_error(outcome: str) -> RuntimeError:
+    if outcome == LIVE:
+        return RuntimeError("Channel task is active elsewhere; waiting for its reply")
+    return RuntimeError("Channel task is recovering")
 
 
 async def read_channel_events(session_id: str, run_id: str):
@@ -187,26 +221,25 @@ async def read_channel_events(session_id: str, run_id: str):
             )
         )
         if events and events[-1].get("event_type") in terminal:
-            if events[-1].get("event_type") == "error" and await _recover_channel_run(
-                session_id, run_id, error=True
-            ):
-                raise RuntimeError("Channel task is recovering")
+            if events[-1].get("event_type") == "error":
+                outcome = await _recover_channel_run(session_id, run_id, error=True)
+                if outcome != DONE:
+                    raise _recovering_error(outcome)
             for event in events:
                 yield event
             return
-        if await _recover_channel_run(session_id, run_id, error=False):
-            raise RuntimeError("Channel task is recovering")
+        outcome = await _recover_channel_run(session_id, run_id, error=False)
+        if outcome != DONE:
+            raise _recovering_error(outcome)
     completed = False
     async for event in get_dual_writer().read_from_redis(session_id, run_id):
         if event.get("event_type") in terminal:
-            if (
-                context
-                and event.get("event_type") == "error"
-                and await _recover_channel_run(session_id, run_id, error=True)
-            ):
-                raise RuntimeError("Channel task is recovering")
+            if context and event.get("event_type") == "error":
+                outcome = await _recover_channel_run(session_id, run_id, error=True)
+                if outcome != DONE:
+                    raise _recovering_error(outcome)
             completed = True
         yield event
     if context and not completed:
-        await _recover_channel_run(session_id, run_id, error=False)
-        raise RuntimeError("Channel reply stream ended before task completion")
+        if await _recover_channel_run(session_id, run_id, error=False) != DONE:
+            raise RuntimeError("Channel reply stream ended before task completion")

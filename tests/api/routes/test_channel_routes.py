@@ -592,3 +592,65 @@ async def test_bound_assistant_ignores_legacy_configuration_but_unbinding_revali
     validate.assert_awaited_once_with(
         "retired", SimpleNamespace(sub="user-1", roles=[], permissions=[])
     )
+
+
+class _FakeSecretChannelClass:
+    @staticmethod
+    def get_metadata() -> dict:
+        return {
+            "config_fields": [{"name": "bot_token", "required": True, "sensitive": True}],
+            "capabilities": [],
+        }
+
+
+class _FakeSecretRegistry(_FakeRegistry):
+    def get_channel_class(self, channel_type: ChannelType):
+        return _FakeSecretChannelClass
+
+
+class _FakeSecretStorage(_FakeStorage):
+    async def get_config(self, user_id: str, channel_type: ChannelType, instance_id: str):
+        return {"bot_token": "real-token", "enabled": True}
+
+
+@pytest.mark.asyncio
+async def test_update_channel_keeps_secret_when_the_form_resubmits_the_display_mask(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # issue #1343: the form shows "***" for a stored secret; saving the form again
+    # must keep the real credential instead of storing the mask in its place.
+    storage = _FakeSecretStorage()
+    monkeypatch.setattr(channels_route, "get_registry", lambda: _FakeSecretRegistry())
+    monkeypatch.setattr(channels_route, "publish_channel_config_changed", _async_noop)
+
+    await channels_route.update_channel_instance(
+        ChannelType.WEIXIN,
+        "instance-1",
+        ChannelConfigUpdate(config={"bot_token": "***"}),
+        user=SimpleNamespace(sub="user-1", roles=[], permissions=[]),
+        storage=storage,
+    )
+
+    assert storage.last_update_kwargs["config"]["bot_token"] == "real-token"
+
+
+@pytest.mark.asyncio
+async def test_create_channel_rejects_masked_secret_placeholder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = _FakeStorage()
+    monkeypatch.setattr(channels_route, "get_registry", lambda: _FakeSecretRegistry())
+    monkeypatch.setattr(channels_route, "publish_channel_config_changed", _async_noop)
+
+    with pytest.raises(AppError) as exc_info:
+        await channels_route.create_channel_instance(
+            ChannelType.WEIXIN,
+            ChannelConfigCreate(
+                channel_type=ChannelType.WEIXIN, name="Weixin", config={"bot_token": "***"}
+            ),
+            user=SimpleNamespace(sub="user-1", roles=[]),
+            storage=storage,
+        )
+
+    assert exc_info.value.error_code.code == "channel_error"
+    assert storage.create_calls == 0
