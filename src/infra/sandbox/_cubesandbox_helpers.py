@@ -379,9 +379,15 @@ class _CubeSandboxMixin:
                 binding = await self._get_binding(user_id) or {}
                 sandbox_id = binding.get("sandbox_id") if binding else None
                 if sandbox_id:
-                    provider_obj = await run_long_blocking_io(
-                        self._cube_adapter.get_sandbox, sandbox_id
-                    )
+                    # 全程不 connect()：它会唤醒已暂停的沙箱，刚因空闲/超时暂停的
+                    # 沙箱又会被拉起来再暂停（issue #1324）。先读控制面状态。
+                    status = await run_long_blocking_io(self._cube_adapter.get_status, sandbox_id)
+                    if status is None:
+                        return False
+                    if status in self._cube_adapter.ASLEEP_STATES:
+                        await self._save_binding(user_id, sandbox_id, "paused")
+                        return True
+                    provider_obj = self._cube_adapter.handle_for(sandbox_id)
             if not sandbox_id or provider_obj is None:
                 return False
             try:

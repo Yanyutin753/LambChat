@@ -68,16 +68,31 @@ class _FakeE2BAdapter:
 
 
 class _FakeCubeAdapter(_FakeE2BAdapter):
+    ASLEEP_STATES = frozenset({"paused", "pausing"})
+
     def __init__(self) -> None:
         super().__init__()
         self.connected: list[str] = []
         self.killed: list[str] = []
+        self.stopped: list[str] = []
+        self.statuses: dict[str, str] = {}
         self.created = type("FakeCubeSandbox", (), {"sandbox_id": "created-sandbox"})()
 
     def get_sandbox(self, sandbox_id: str):
         self.method_calls.append("get_sandbox")
         self.connected.append(sandbox_id)
         return object()
+
+    def get_status(self, sandbox_id: str) -> str | None:
+        self.method_calls.append(f"get_status:{sandbox_id}")
+        return self.statuses.get(sandbox_id, "running")
+
+    def handle_for(self, sandbox_id: str):
+        return SimpleNamespace(sandbox_id=sandbox_id)
+
+    def stop_sandbox(self, sandbox) -> None:
+        self.method_calls.append("stop_sandbox")
+        self.stopped.append(sandbox.sandbox_id)
 
     def get_sandbox_id(self, _sandbox) -> str:
         return "created-sandbox"
@@ -1301,3 +1316,82 @@ async def test_boxd_unusable_cached_machine_falls_back_to_the_binding(
     assert backend.default.id == "boxd-bound"
     assert adapter.method_calls == ["sandbox_is_running", "get_sandbox:boxd-bound"]
     assert "create_sandbox" not in adapter.method_calls
+
+
+def _cube_manager(
+    monkeypatch: pytest.MonkeyPatch, collection: _MemoryBindingCollection
+) -> tuple[sandbox_module.SessionSandboxManager, _FakeCubeAdapter]:
+    adapter = _FakeCubeAdapter()
+    manager = sandbox_module.SessionSandboxManager()
+    manager._e2b_adapter = None
+    manager._boxd_adapter = None
+    manager._cube_adapter = adapter
+
+    async def fake_run_blocking_io(func, *args, **kwargs):
+        del kwargs
+        return func(*args)
+
+    monkeypatch.setattr(
+        "src.infra.storage.mongodb.get_mongo_client",
+        lambda: _FakeMongoClient(collection),
+    )
+    monkeypatch.setattr(sandbox_module, "run_blocking_io", fake_run_blocking_io)
+    monkeypatch.setattr(sandbox_module, "run_long_blocking_io", fake_run_blocking_io)
+    monkeypatch.setattr(sandbox_module.settings, "SANDBOX_PLATFORM", "cubesandbox")
+    return manager, adapter
+
+
+def _cube_binding(sandbox_id: str, state: str = "running") -> _MemoryBindingCollection:
+    collection = _MemoryBindingCollection()
+    collection.doc = {
+        "user_id": "user-1",
+        "sandbox_id": sandbox_id,
+        "sandbox_state": state,
+    }
+    return collection
+
+
+@pytest.mark.asyncio
+async def test_cubesandbox_idle_stop_does_not_wake_an_already_paused_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # issue #1324: connect() resumes a paused sandbox, so a cross-pod idle stop must
+    # read the control-plane state instead of reconnecting just to pause again.
+    collection = _cube_binding("cube-bound")
+    manager, adapter = _cube_manager(monkeypatch, collection)
+    adapter.statuses["cube-bound"] = "paused"
+
+    assert await manager.stop("user-1") is True
+
+    assert adapter.connected == []
+    assert adapter.stopped == []
+    assert adapter.method_calls == ["get_status:cube-bound"]
+    assert collection.doc["sandbox_state"] == "paused"
+
+
+@pytest.mark.asyncio
+async def test_cubesandbox_stop_without_cache_pauses_a_running_sandbox_by_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collection = _cube_binding("cube-bound")
+    manager, adapter = _cube_manager(monkeypatch, collection)
+    adapter.statuses["cube-bound"] = "running"
+
+    assert await manager.stop("user-1") is True
+
+    assert adapter.connected == []
+    assert adapter.stopped == ["cube-bound"]
+    assert collection.doc["sandbox_state"] == "paused"
+    assert "user-1" not in manager._cache
+
+
+@pytest.mark.asyncio
+async def test_cubesandbox_stop_without_a_live_sandbox_returns_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, adapter = _cube_manager(monkeypatch, _cube_binding("cube-gone"))
+    adapter.statuses["cube-gone"] = None  # type: ignore[assignment]
+
+    assert await manager.stop("user-1") is False
+
+    assert adapter.stopped == []
