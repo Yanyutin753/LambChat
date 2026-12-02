@@ -119,6 +119,13 @@ tracemalloc 窗口**取证：只追踪窗口内的新分配，在下一次增长
 可关闭。傍晚高峰 worker 被 OOMKill 时，先在告警日志里找 `top_growth`，再决定是否
 临时开启重诊断。
 
+进程空闲（无活动/排队 run）且 RSS 比采样窗口起点高出至少一个阈值时，`MemoryMonitor` 会调用
+glibc `malloc_trim(0)` 把当前空闲的堆页还给系统，并记录
+`idle heap trim rss_before=… rss_after=…`——这就是高峰后的实际回落幅度。释放不足
+2% 时下次间隔翻倍（10 分钟起、最长 1 小时），有收获则回到 10 分钟；非 glibc 环境自动
+跳过。`MEMORY_MONITOR_IDLE_TRIM=false` 可关闭。它只能归还 glibc 此刻空闲的页，无法搬动
+仍被引用或碎片间隙里的对象，不能替代降低峰值并发。
+
 ## 运维
 
 ```bash
