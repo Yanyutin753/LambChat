@@ -27,6 +27,7 @@ import {
   Moon,
   Sun,
 } from "lucide-react";
+import { SharedHistoryPager } from "./SharedHistoryPager";
 import { useSharedPageTheme } from "./useSharedPageTheme";
 import { shareApi } from "../../services/api/share";
 import type {
@@ -313,7 +314,16 @@ export function SharedProjectPage({
                           </Button>
                         </div>
                       ) : content && content !== "loading" ? (
-                        <SessionMessages content={content} />
+                        <>
+                          <SharedHistoryPager
+                            content={content}
+                            projectSessionId={session.id}
+                            onPage={(page) => setSessionContent((prev) =>
+                              prev[session.id] === content ? { ...prev, [session.id]: page } : prev
+                            )}
+                          />
+                          <SessionMessages content={content} />
+                        </>
                       ) : (
                         <div
                           role="status"

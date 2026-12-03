@@ -86,7 +86,9 @@ export function getNextMessageListSessionKey({
     return previousKey;
   }
 
-  return sessionId ?? "__new_session__";
+  const nextKey = sessionId ?? "__new_session__";
+  // A promoted draft still owns its original key when the user starts another chat.
+  return nextKey === previousKey ? `${nextKey}:reset` : nextKey;
 }
 
 export function getNextMessageScrollFollowStateForAtBottomChange({

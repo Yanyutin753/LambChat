@@ -1049,6 +1049,6 @@ export function ChatView({
     </WorkspaceMediaContext.Provider>
   );
   return (
-    <FeedbackProvider key={sessionId ?? "new"}>{content}</FeedbackProvider>
+    <FeedbackProvider key={messageListSessionKey}>{content}</FeedbackProvider>
   );
 }

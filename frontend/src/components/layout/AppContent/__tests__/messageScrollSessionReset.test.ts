@@ -44,3 +44,14 @@ test("switches the message list key when navigating to another stored session", 
     }),
   ).toBe("session-2");
 });
+
+test("starting another draft resets the subtree even when the first send kept its draft key", () => {
+  const firstDraftKey = "__new_session__";
+  const nextDraftKey = getNextMessageListSessionKey({
+    previousSessionId: "created-session",
+    sessionId: null,
+    messageCount: 0,
+    previousKey: firstDraftKey,
+  });
+  expect(nextDraftKey).not.toBe(firstDraftKey);
+});

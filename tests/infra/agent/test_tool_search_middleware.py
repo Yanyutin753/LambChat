@@ -691,3 +691,28 @@ async def test_memory_index_skipped_when_user_disabled(monkeypatch):
 
     result = await _build_memory_index_for_user("u1")
     assert result == ""
+
+
+async def test_search_finds_inline_tool_from_current_runtime_without_promoting_it():
+    from src.infra.tool.image_generation_tool import image_generate
+
+    deferred = _FakeTool(name="similar", description="image_generate monitor", server="monitor")
+    manager = DeferredToolManager(all_deferred_tools=[deferred], session_id="inline-test")
+    middleware = ToolSearchMiddleware(deferred_manager=manager, search_limit=1)
+    request = SimpleNamespace(
+        tool_call={"name": "search_tools", "args": {"query": "image_generate"}, "id": "search"},
+        runtime=SimpleNamespace(tools=[image_generate]),
+    )
+
+    async def unexpected(_request):
+        raise AssertionError("search should use the current runtime catalog")
+
+    found = await middleware.awrap_tool_call(request, unexpected)
+    assert "## image_generate\n" in found.content
+    assert "input_images" in found.content
+    assert "0 new; 1 already available" in found.content
+    assert manager.discovered_names == []
+    request.runtime.tools = []
+    request.tool_call["args"]["query"] = "select:image_generate"
+    missing = await middleware.awrap_tool_call(request, unexpected)
+    assert "## image_generate\n" not in missing.content

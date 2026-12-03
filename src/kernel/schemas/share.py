@@ -168,6 +168,8 @@ class SharedContentResponse(BaseModel):
     owner: SharedContentOwner
     share_type: ShareType
     run_ids: Optional[list[str]] = None
+    has_more_traces: bool = False
+    trace_window: dict[str, str | None] | None = None
     events_limited: bool = False
     events_limit: Optional[int] = None
 

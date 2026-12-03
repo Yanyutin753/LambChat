@@ -275,20 +275,12 @@ async def test_internal_image_generate_tool_infos_include_supported_parameters(
 ) -> None:
     _current_authority(monkeypatch, [], "admin")
     from src.infra.tool import internal_registry
-    from src.infra.tool.image_generation_tool import (
-        get_image_generation_tool,
-        get_reference_image_generation_tool,
-    )
 
     async def _empty_policies():
         return {}
 
     monkeypatch.setattr(internal_registry, "get_internal_tool_policies", _empty_policies)
-    monkeypatch.setattr(
-        internal_registry,
-        "build_internal_tools",
-        lambda: [get_image_generation_tool(), get_reference_image_generation_tool()],
-    )
+    monkeypatch.setattr(internal_registry.settings, "ENABLE_IMAGE_GENERATION", True)
 
     infos = await internal_registry.get_internal_tool_infos(
         user_id="admin-1",
@@ -314,11 +306,9 @@ async def test_internal_image_generate_tool_infos_include_supported_parameters(
     assert "mask_url" not in params
     assert "n" not in params
 
-    reference_params = {
-        param["name"]: param for param in info_by_name["image_edit_with_references"].parameters
-    }
-    assert reference_params["input_images"]["required"] is True
-    assert "参考图" in info_by_name["image_edit_with_references"].description
+    assert "image_edit_with_references" not in info_by_name
+    assert info_by_name["image_generate"].inline_exposure
+    assert params["input_fidelity"]["default"] == "high"
 
 
 class _AsyncCursor:

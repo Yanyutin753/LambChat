@@ -32,6 +32,7 @@ from src.agents.core.node_utils import (
 
 if TYPE_CHECKING:
     from src.infra.tool.deferred_manager import DeferredToolManager
+    from src.infra.tool.tool_search_tool import ToolSearchTool
 
 from src.infra.agent.middleware._helpers import (
     _normalize_prompt_text,
@@ -753,9 +754,9 @@ class ToolSearchMiddleware(AgentMiddleware):
         self._user_id = user_id
 
         # Lazy init for search_tools (avoid importing potentially missing modules in __init__)
-        self._search_tool: "BaseTool | None" = None
+        self._search_tool: "ToolSearchTool | None" = None
 
-    def _get_search_tool(self) -> "BaseTool":
+    def _get_search_tool(self) -> "ToolSearchTool":
         """Lazily create search_tools tool instance."""
         if self._search_tool is None:
             from src.infra.tool.tool_search_tool import ToolSearchTool
@@ -873,7 +874,8 @@ class ToolSearchMiddleware(AgentMiddleware):
         if tool_name == search_tool.name:
             try:
                 args = request.tool_call.get("args", {})
-                result = await search_tool.ainvoke(args)
+                runtime_tools = getattr(getattr(request, "runtime", None), "tools", [])
+                result = await search_tool.with_runtime_tools(runtime_tools).ainvoke(args)
                 content = (
                     result
                     if isinstance(result, str)

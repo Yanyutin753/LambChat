@@ -284,6 +284,23 @@ def test_image_generate_description_mentions_reference_image_workflows() -> None
         assert keyword in description
 
 
+@pytest.mark.parametrize("query", ["编辑图片", "图片编辑", "合成图片", "图片合成"])
+def test_unified_image_tool_is_searchable_by_editing_capability(query):
+    from src.infra.tool.image_generation_tool import get_image_generation_tool
+    from src.infra.tool.tool_search import search_tools_with_keywords
+
+    matches = search_tools_with_keywords(query, [get_image_generation_tool()])
+    assert [match.name for match in matches] == ["image_generate"]
+
+
+@pytest.mark.asyncio
+async def test_explicit_empty_references_do_not_generate_an_unrelated_image():
+    from src.infra.tool.image_generation_tool import image_generate
+
+    result = json.loads(await image_generate.coroutine(prompt="edit this", input_images=[]))
+    assert "input_images" in result["error"]
+
+
 def test_reference_image_generation_tool_requires_input_images() -> None:
     from src.infra.tool.image_generation_tool import get_reference_image_generation_tool
 
@@ -722,7 +739,7 @@ async def test_image_generate_with_input_images_uses_edits_endpoint(
     )
     assert captured["kwargs"]["data"]["prompt"] == "make it brighter"
     assert captured["kwargs"]["data"]["background"] == "auto"
-    assert captured["kwargs"]["data"]["input_fidelity"] == "low"
+    assert captured["kwargs"]["data"]["input_fidelity"] == "high"
     assert captured["kwargs"]["files"][0][0] == "image"
     assert (
         result["images"][0]["url"]

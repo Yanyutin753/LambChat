@@ -57,13 +57,14 @@ class ToolSearchTool(BaseTool):
 
     name: str = "search_tools"
     description: str = (
-        "Load deferred callable tool schemas. Search by capability, +required term, or "
+        "Find callable tools, including already loaded tools. Search by capability, +required term, or "
         "select:exact_tool_name; then call the loaded tool directly."
     )
     args_schema: type[BaseModel] = ToolSearchInput
 
     # 注入的依赖（非 Pydantic 字段）
     _manager: Optional["DeferredToolManager"] = None
+    _inline_tools: tuple[BaseTool, ...] = ()
     _search_limit: int = 25
 
     class Config:
@@ -79,6 +80,11 @@ class ToolSearchTool(BaseTool):
         self._manager = manager
         self._search_limit = search_limit
 
+    def with_runtime_tools(self, tools: list[BaseTool]) -> ToolSearchTool:
+        scoped = self.model_copy()
+        scoped._inline_tools = tuple(tool for tool in tools if tool.name != self.name)
+        return scoped
+
     def _run(self, query: str) -> str:
         raise NotImplementedError("Use async _arun")
 
@@ -93,10 +99,12 @@ class ToolSearchTool(BaseTool):
 
         discovered = self._manager.get_discovered_tools()
         undiscovered = self._manager.get_undiscovered_tools()
+        deferred_names = {tool.name for tool in discovered + undiscovered}
+        discovered.extend(tool for tool in self._inline_tools if tool.name not in deferred_names)
         all_tools = discovered + undiscovered
         availability = self._manager.get_unavailable_servers_string()
         if not all_tools:
-            return availability or "No deferred tools are available for search."
+            return availability or "No callable tools are available for search."
 
         results, parts = await run_long_blocking_io(
             _search_and_format_tool_results,
@@ -133,23 +141,9 @@ def _search_and_format_tool_results(
     undiscovered: list[BaseTool],
     search_limit: int,
 ) -> tuple[list[ToolSearchResult], list[str]]:
-    # 优先返回未加载工具，避免较小的 result limit 被已可用工具占满。
-    undiscovered_results = search_tools_with_keywords(
-        query=query,
-        tools=undiscovered,
-        max_results=search_limit,
+    results = search_tools_with_keywords(
+        query=query, tools=undiscovered + discovered, max_results=search_limit
     )
-    remaining_slots = max(search_limit - len(undiscovered_results), 0)
-    discovered_results = (
-        search_tools_with_keywords(
-            query=query,
-            tools=discovered,
-            max_results=remaining_slots,
-        )
-        if remaining_slots > 0
-        else []
-    )
-    results = undiscovered_results + discovered_results
     return results, [_format_tool_result(result) for result in results]
 
 
