@@ -158,3 +158,30 @@ test.each(["Friendly Model", undefined])(
     ).not.toContain("internal-model-uuid");
   },
 );
+
+test("shared reader opens at the bottom and releases it when reading earlier messages", async () => {
+  const scroll = vi.fn();
+  const original = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = scroll;
+  try {
+    let resize = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: () => void) {}
+      observe(node: Element) {
+        if (node !== document.body) resize = this.callback;
+      }
+      disconnect() {}
+    });
+    renderReader();
+    await screen.findByRole("heading", { name: "Reading sample" });
+    expect(scroll).toHaveBeenCalledWith({ block: "end", behavior: "instant" });
+    scroll.mockClear();
+    act(() => resize());
+    expect(scroll).toHaveBeenCalledOnce();
+    fireEvent.wheel(window, { deltaY: -100 });
+    act(() => resize());
+    expect(scroll).toHaveBeenCalledOnce();
+  } finally {
+    HTMLElement.prototype.scrollIntoView = original;
+  }
+});
