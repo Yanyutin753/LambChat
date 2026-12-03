@@ -1517,3 +1517,32 @@ async def test_idle_process_at_cgroup_pressure_trims_even_with_a_flat_window(mon
     for _ in range(3):
         await monitor._sample_once()
     assert libc.calls == 1
+
+
+async def test_finished_worker_run_collects_cycles_before_trim_only_when_idle_and_large(
+    monkeypatch,
+):
+    from src.infra.monitoring import memory as memory
+
+    monitor = memory.MemoryMonitor()
+    calls = []
+    counts = {"active_runs": 0, "queued_runs": 0}
+    rss = [1400]
+    monkeypatch.setattr(monitor, "_current_rss", lambda: rss[0])
+    monkeypatch.setattr(memory, "_cgroup_memory", lambda: {"memory_limit_bytes": 2000})
+    monkeypatch.setattr("src.infra.task.manager.get_local_task_counts", lambda: counts)
+    monkeypatch.setattr(memory.gc, "collect", lambda: calls.append("collect") or 12)
+    monkeypatch.setattr(memory, "_load_malloc_trim", lambda: lambda pad: calls.append("trim"))
+    await monitor.reclaim_finished_run()
+    monitor.standalone_worker = True
+    rss[0] = 700
+    monitor.idle_trim_enabled = True
+    await monitor.reclaim_finished_run()
+    rss[0] = 1400
+    counts["active_runs"] = 1
+    await monitor.reclaim_finished_run()
+    assert calls == []
+    counts["active_runs"] = 0
+    await monitor.reclaim_finished_run()
+    await monitor.reclaim_finished_run()
+    assert calls == ["collect", "trim"]

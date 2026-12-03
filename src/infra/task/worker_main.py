@@ -163,7 +163,7 @@ async def _amain(stop: asyncio.Event) -> None:
         await initialize_settings()
         logger.info("Settings initialized from database")
         validate_distributed_runtime_settings(settings)
-        await get_memory_monitor().start()
+        await get_memory_monitor().start(standalone_worker=True)
         await start_event_loop_lag_monitor()
         await task_manager.start_pubsub_listener()
         await _start_cache_listeners()
