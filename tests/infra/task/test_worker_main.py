@@ -154,7 +154,7 @@ async def test_worker_memory_monitor_spans_runtime_and_closes_on_failure(
     monkeypatch.setattr(worker_main.settings, "ENABLE_MEMORY", False)
 
     async def start_runtime(**kwargs):
-        wired.memory_monitor.start.assert_awaited_once()
+        wired.memory_monitor.start.assert_awaited_once_with(standalone_worker=True)
         if startup_fails:
             raise RuntimeError("runtime startup failed")
 
