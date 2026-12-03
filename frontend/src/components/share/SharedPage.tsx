@@ -31,6 +31,7 @@ import {
 import { BackIcon } from "../common/BackIcon";
 import { getFullUrl } from "../../services/api";
 import { shareApi } from "../../services/api/share";
+import { scrollSharedConversationToEnd } from "./scrollSharedConversationToEnd";
 import { SharedHistoryPager } from "./SharedHistoryPager";
 import { useSharedPageTheme } from "./useSharedPageTheme";
 import type { SharedContentResponse } from "../../types";
@@ -495,7 +496,7 @@ export function SharedPage({
 
   // Main content — editorial blog layout
   return (
-    <div className="flex flex-col bg-theme-bg text-theme-text min-h-dvh font-sans border-r border-theme-border">
+    <div ref={scrollSharedConversationToEnd} className="flex flex-col bg-theme-bg text-theme-text min-h-dvh font-sans border-r border-theme-border">
       {/* Top bar — matching landing page Navbar style */}
       <header
         data-yields-sidebar

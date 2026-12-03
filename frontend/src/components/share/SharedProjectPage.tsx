@@ -27,6 +27,7 @@ import {
   Moon,
   Sun,
 } from "lucide-react";
+import { scrollSharedConversationToEnd } from "./scrollSharedConversationToEnd";
 import { SharedHistoryPager } from "./SharedHistoryPager";
 import { useSharedPageTheme } from "./useSharedPageTheme";
 import { shareApi } from "../../services/api/share";
@@ -427,7 +428,7 @@ function SessionMessages({ content }: { content: SharedContentResponse }) {
       }
     >
       <AgentDisplayCatalogProvider agents={agentEntry ? [agentEntry] : []}>
-        <div className="space-y-2">
+        <div ref={scrollSharedConversationToEnd} className="space-y-2">
           {messages.map((message, index) => (
             <div key={message.id}>
               <ChatMessage
