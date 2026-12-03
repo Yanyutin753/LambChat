@@ -433,6 +433,14 @@ const ModelCard = React.memo(function ModelCard({
           </div>
         )}
       </div>
+      {Object.keys(model.channel_failures ?? {}).length > 0 && (
+        <p className="px-4 pb-3 text-12 text-theme-secondary">
+          {t("agentConfig.channelFailures")}{" "}
+          {Object.entries(model.channel_failures ?? {})
+            .map(([status, count]) => `HTTP ${status} × ${count}`)
+            .join(" · ")}
+        </p>
+      )}
     </div>
   );
 });

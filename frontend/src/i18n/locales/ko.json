@@ -316,6 +316,7 @@
     "selectModeDesc": "에이전트 모드 전환"
   },
   "agentConfig": {
+    "channelFailures": "채널 누적 호출 실패",
     "addFirstModel": "첫 번째 모델 추가",
     "addModel": "모델 추가",
     "advancedConfig": "고급 설정",

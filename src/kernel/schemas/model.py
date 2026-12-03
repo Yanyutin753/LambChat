@@ -101,6 +101,7 @@ class ModelConfig(BaseModel):
     )
     enabled: bool = Field(True, description="Whether this model is enabled")
     order: int = Field(0, description="Display order")
+    channel_failures: dict[str, int] = Field(default_factory=dict)
     created_at: Optional[datetime] = Field(None, description="Creation timestamp")
     updated_at: Optional[datetime] = Field(None, description="Last update timestamp")
 

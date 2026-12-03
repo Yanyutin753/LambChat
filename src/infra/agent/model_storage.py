@@ -56,6 +56,11 @@ class ModelStorage:
             self._collection = db[_COLL_MODELS]
         return self._collection
 
+    async def record_channel_failure(self, config_id: str, status: int) -> None:
+        await self._get_collection().update_one(
+            {"id": config_id}, {"$inc": {f"channel_failures.{status}": 1}}
+        )
+
     async def ensure_indexes(self):
         """创建必要的 MongoDB 索引"""
         await self._get_collection().create_index("id", unique=True)
@@ -342,7 +347,7 @@ class ModelStorage:
 
     async def _prepare_create_doc(self, model: ModelConfig) -> dict[str, Any]:
         now = utc_now()
-        model_dict = model.model_dump()
+        model_dict = model.model_dump(exclude={"channel_failures"})
 
         # 如果没有提供 id，生成一个
         if not model_dict.get("id"):
@@ -520,7 +525,7 @@ class ModelStorage:
             existing = ModelConfig(**existing_doc)
         if existing:
             update_data = model.model_dump(
-                exclude={"id", "value", "provider", "api_base", "created_at"}
+                exclude={"id", "value", "provider", "api_base", "created_at", "channel_failures"}
             )
             update_data["updated_at"] = utc_now_iso()
 
@@ -557,7 +562,7 @@ class ModelStorage:
         operations = []
         identity_filters = []
         for model in models:
-            model_dict = model.model_dump()
+            model_dict = model.model_dump(exclude={"channel_failures"})
             identity_filter = self._upsert_identity_filter(model)
             identity_filters.append(identity_filter)
             # 加密 api_key

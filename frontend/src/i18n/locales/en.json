@@ -316,6 +316,7 @@
     "selectModeDesc": "Switch agent mode"
   },
   "agentConfig": {
+    "channelFailures": "Recorded channel failures",
     "addFirstModel": "Add your first model",
     "addModel": "Add Model",
     "advancedConfig": "Advanced",
