@@ -32,6 +32,30 @@ _IDLE_TRIM_MAX_COOLDOWN_SECONDS = 3600.0
 _IDLE_TRIM_MIN_GAIN = 0.02
 
 
+_LINUX_RSS_FIELDS = {
+    "RssAnon": "rss_anon_bytes",
+    "RssFile": "rss_file_bytes",
+    "RssShmem": "rss_shmem_bytes",
+    "VmSwap": "swap_bytes",
+}
+
+
+def _linux_rss_breakdown(path: Path = Path("/proc/self/status")) -> dict[str, int]:
+    try:
+        lines = path.read_bytes().splitlines()
+    except OSError:
+        return {}
+    result = {}
+    for line in lines:
+        key, _, raw = line.partition(b":")
+        field = _LINUX_RSS_FIELDS.get(key.decode("ascii", errors="replace"))
+        if field:
+            parts = raw.split()
+            if len(parts) == 2 and parts[1] == b"kB" and parts[0].isdigit():
+                result[field] = int(parts[0]) * 1024
+    return result
+
+
 def _cgroup_memory() -> dict[str, int]:
     for current, limit in (
         ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.max"),
@@ -284,6 +308,11 @@ class MemoryMonitor:
                         f"active_runs={sample.get('active_runs')}",
                         f"window_seconds={(now - self._history[0]['timestamp']).total_seconds()}",
                     ]
+                    alert_parts.extend(
+                        f"{field}={sample[field]}"
+                        for field in _LINUX_RSS_FIELDS.values()
+                        if field in sample
+                    )
                     growth_summary = self._format_growth_summary(self._last_alert)
                     if growth_summary is not None:
                         alert_parts.append(f"top_growth={growth_summary}")
@@ -333,6 +362,7 @@ class MemoryMonitor:
             "process_started_at": getattr(self._process, "create_time", lambda: None)(),
             **get_local_task_counts(),
             **_cgroup_memory(),
+            **_linux_rss_breakdown(),
         }
 
     def _capture_diagnostics_snapshot(self) -> dict[str, Any]:

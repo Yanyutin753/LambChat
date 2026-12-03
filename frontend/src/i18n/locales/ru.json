@@ -316,6 +316,7 @@
     "selectModeDesc": "Переключить режим агента"
   },
   "agentConfig": {
+    "channelFailures": "Зарегистрированные ошибки канала",
     "addFirstModel": "Добавить первую модель",
     "addModel": "Добавить модель",
     "advancedConfig": "Дополнительно",

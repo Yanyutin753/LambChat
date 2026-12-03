@@ -121,6 +121,7 @@ export interface ModelConfig {
   enabled: boolean;
   order: number;
   created_at?: string;
+  channel_failures?: Record<string, number>;
   updated_at?: string;
 }
 

@@ -1483,3 +1483,20 @@ async def test_snapshot_timeout_closes_the_window_instead_of_stalling_every_samp
     assert monitor._reactive is None
     assert tracemalloc_calls.stopped == 1
     assert any("snapshot timed out" in message for message in caplog.messages)
+
+
+def test_linux_rss_breakdown_reports_only_kernel_memory_counters(tmp_path):
+    from src.infra.monitoring.memory import _linux_rss_breakdown
+
+    status = tmp_path / "status"
+    assert _linux_rss_breakdown(status) == {}
+    status.write_text(
+        "Name:\tworker\nRssAnon:\t100 kB\nRssFile:\t20 kB\n"
+        "RssShmem:\t3 kB\nVmSwap:\t9 kB\nVmRSS:\t123 kB\n"
+    )
+    assert _linux_rss_breakdown(status) == {
+        "rss_anon_bytes": 102400,
+        "rss_file_bytes": 20480,
+        "rss_shmem_bytes": 3072,
+        "swap_bytes": 9216,
+    }

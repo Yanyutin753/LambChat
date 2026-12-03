@@ -92,6 +92,22 @@ def _account_failure_kind(exc: BaseException) -> str | None:
     return None
 
 
+async def _report_channel_failure(model: Any, exc: Exception) -> None:
+    config_id = getattr(model, "quota_model_config_id", None)
+    status = _error_status(exc)
+    if not isinstance(config_id, str) or not config_id or status is None:
+        return
+    if status not in (401, 402, 429) and not 500 <= status < 600:
+        return
+    from src.infra.agent.model_storage import get_model_storage
+
+    try:
+        async with asyncio.timeout(0.25):
+            await get_model_storage().record_channel_failure(config_id, status)
+    except Exception as write_error:
+        logger.warning("Channel failure counter unavailable: %s", type(write_error).__name__)
+
+
 def _account_cooldown_seconds(kind: str, failures: int) -> float:
     if kind == "auth":
         return _ACCOUNT_AUTH_COOLDOWN_SECONDS
@@ -322,6 +338,7 @@ class ModelFallbackMiddleware(AgentMiddleware):
             # 终态判定由 executor 按真实 message:chunk 事件兜底。
             return await self._with_fallback_image_mode(new_request, handler)
         except Exception as fallback_exc:
+            await _report_channel_failure(fallback_llm, fallback_exc)
             logger.error(
                 "[ModelFallback] Fallback model %s also failed: %s",
                 self._fallback_model,
@@ -372,6 +389,7 @@ class ModelFallbackMiddleware(AgentMiddleware):
         try:
             response = await handler(request)
         except Exception as replay_exc:
+            await _report_channel_failure(request.model, replay_exc)
             logger.error(
                 "[ModelFallback] Primary replay also failed: %s",
                 model_failure_context(request.model, replay_exc),
@@ -411,6 +429,7 @@ class ModelFallbackMiddleware(AgentMiddleware):
             if is_quota_error(exc):
                 raise
             _record_account_failure(account_key, exc, request.model)
+            await _report_channel_failure(request.model, exc)
             return await self._invoke_fallback(request, handler, type(exc).__name__, error=exc)
 
         if account_key is not None:
