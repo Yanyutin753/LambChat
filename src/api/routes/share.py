@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Query
 
 from src.agents.core.base import get_agent_class
 from src.api.deps import get_current_user_optional, get_current_user_required
+from src.api.routes.session_history_render import parse_trace_window_cursor
 from src.infra.agent.config_storage import get_agent_config_storage
 from src.infra.agent.model_storage import get_model_storage
 from src.infra.folder.storage import get_project_storage
@@ -250,6 +251,9 @@ async def _build_session_content(
     share,
     event_limit: int | None = None,
     session=None,
+    trace_limit: int | None = None,
+    before_trace_started_at: str | None = None,
+    before_trace_id: str | None = None,
 ) -> SharedContentResponse:
     """构建单会话分享内容（scope=session，或项目分享的子会话事件）。
 
@@ -276,6 +280,11 @@ async def _build_session_content(
     read_events_kwargs: dict[str, Any] = {"completed_only": True}
     if event_limit is not None:
         read_events_kwargs["max_events"] = event_limit + 1
+    if trace_limit is not None:
+        started_at, trace_id = parse_trace_window_cursor(before_trace_started_at, before_trace_id)
+        read_events_kwargs.update(
+            trace_limit=trace_limit, before_trace_started_at=started_at, before_trace_id=trace_id
+        )
     if partial_run_ids:
         read_events_kwargs["run_ids"] = partial_run_ids
     snapshot = await dual_writer.read_session_events_snapshot(session.id, **read_events_kwargs)
@@ -311,6 +320,18 @@ async def _build_session_content(
         ),
         events_limited=events_limited,
         events_limit=event_limit,
+        has_more_traces=trace_limit is not None and snapshot.has_more_traces,
+        trace_window=(
+            {
+                "oldest_trace_started_at": to_iso(snapshot.oldest_trace_started_at),
+                "oldest_trace_id": snapshot.oldest_trace_id,
+            }
+            if trace_limit is not None
+            and snapshot.has_more_traces
+            and snapshot.oldest_trace_started_at
+            and snapshot.oldest_trace_id
+            else None
+        ),
     )
 
 
@@ -643,6 +664,9 @@ async def get_shared_content(
     ] = SHARE_PROJECT_MANIFEST_DEFAULT,
     event_limit: Annotated[int | None, Query(ge=1)] = None,
     user: Optional[TokenPayload] = Depends(get_current_user_optional),
+    trace_limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    before_trace_started_at: str | None = None,
+    before_trace_id: str | None = None,
 ):
     """
     查看分享内容
@@ -669,7 +693,13 @@ async def get_shared_content(
     if share.share_scope == ShareScope.PROJECT:
         return await _build_project_manifest(share, session_skip, session_limit)
 
-    return await _build_session_content(share, event_limit=event_limit)
+    return await _build_session_content(
+        share,
+        event_limit=event_limit,
+        trace_limit=trace_limit,
+        before_trace_started_at=before_trace_started_at,
+        before_trace_id=before_trace_id,
+    )
 
 
 @router.get("/public/{share_id}/sessions/{session_id}", response_model=None)
@@ -678,6 +708,9 @@ async def get_shared_session_in_project(
     session_id: str,
     event_limit: Annotated[int | None, Query(ge=1)] = None,
     user: Optional[TokenPayload] = Depends(get_current_user_optional),
+    trace_limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    before_trace_started_at: str | None = None,
+    before_trace_id: str | None = None,
 ):
     """
     查看项目分享中的某个子会话事件
@@ -705,4 +738,11 @@ async def get_shared_session_in_project(
     if not session:
         raise AppError(ErrorCode.SHARE_SOURCE_MISSING)
 
-    return await _build_session_content(share, event_limit=event_limit, session=session)
+    return await _build_session_content(
+        share,
+        event_limit=event_limit,
+        session=session,
+        trace_limit=trace_limit,
+        before_trace_started_at=before_trace_started_at,
+        before_trace_id=before_trace_id,
+    )

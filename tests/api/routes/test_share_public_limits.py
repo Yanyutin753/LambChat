@@ -336,3 +336,38 @@ def empty_agent_catalog(monkeypatch):
         "get_agent_config_storage",
         lambda: SimpleNamespace(get_catalog_config=AsyncMock(return_value=[])),
     )
+
+
+@pytest.mark.asyncio
+async def test_public_history_page_preserves_partial_scope_and_returns_cursor(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    writer = _FakeDualWriter()
+    started = datetime(2026, 4, 25, tzinfo=timezone.utc)
+    writer.read_session_events_snapshot = AsyncMock(
+        return_value=SimpleNamespace(
+            events=[],
+            events_truncated=False,
+            has_more_traces=True,
+            oldest_trace_started_at=started,
+            oldest_trace_id="trace-older",
+        )
+    )
+    monkeypatch.setattr(share_route, "ShareStorage", _FakeLargePartialShareStorage)
+    monkeypatch.setattr(share_route, "SessionManager", _FakeSessionManager)
+    monkeypatch.setattr(share_route, "get_dual_writer", lambda: writer)
+    monkeypatch.setattr(share_route, "UserStorage", _FakeUserStorage)
+    response = await share_route.get_shared_content(
+        "share-large",
+        user=None,
+        trace_limit=20,
+        before_trace_started_at=started.isoformat(),
+        before_trace_id="trace-newer",
+    )
+    kwargs = writer.read_session_events_snapshot.await_args.kwargs
+    assert kwargs["run_ids"] == [f"run-{i}" for i in range(share_route.SHARE_PARTIAL_RUN_IDS_LIMIT)]
+    assert kwargs["trace_limit"] == 20
+    assert kwargs["before_trace_started_at"] == started
+    assert kwargs["before_trace_id"] == "trace-newer"
+    assert response.has_more_traces
+    assert response.trace_window["oldest_trace_id"] == "trace-older"

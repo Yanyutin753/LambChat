@@ -1,5 +1,5 @@
 import type { AgentCatalogLocale } from "./agent";
-import type { SSEEventRecord } from "./session";
+import type { SSEEventRecord, SessionTraceWindow } from "./session";
 
 // ============================================
 // Share Types
@@ -108,6 +108,8 @@ export interface SharedContentResponse {
   share_type: ShareType;
   share_scope?: ShareScope;
   run_ids?: string[];
+  has_more_traces?: boolean;
+  trace_window?: SessionTraceWindow | null;
   events_limited?: boolean;
   events_limit?: number;
 }

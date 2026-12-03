@@ -114,6 +114,17 @@ def test_vision_model_keeps_image_url_in_text_summary_for_url_mode():
     assert message.content[1]["image_url"]["url"] == "/api/upload/file/uploads/img.png"
 
 
+@pytest.mark.parametrize("vision", [True, False])
+def test_uploaded_edit_references_are_routed_directly_without_a_sandbox(vision):
+    refs = [image_attachment(url=f"/api/upload/file/ref-{i}.png") for i in range(3)]
+    content = build_human_message("合成这三张图", refs, supports_vision=vision).content
+    text = content[0]["text"] if vision else content
+    assert text.count("image_generate") == 1
+    assert "input_images" in text
+    for ref in refs:
+        assert ref["url"] in text
+
+
 def test_non_vision_model_keeps_image_attachment_as_text_summary():
     message = build_human_message("what is this?", [image_attachment()], supports_vision=False)
 

@@ -11,9 +11,21 @@ import type {
   SharedContent,
   SharedContentResponse,
 } from "../../types";
+import type { SessionTraceWindow } from "../../types/session";
 import { API_BASE } from "./config";
 import { authFetch } from "./fetch";
 import { getValidAccessToken } from "./tokenManager";
+
+import { HISTORY_TRACE_PAGE_SIZE } from "../../hooks/useAgent/historyPagination";
+
+function historyQuery(cursor?: SessionTraceWindow) {
+  const params = new URLSearchParams({ trace_limit: String(HISTORY_TRACE_PAGE_SIZE) });
+  if (cursor) {
+    params.set("before_trace_started_at", cursor.oldest_trace_started_at);
+    params.set("before_trace_id", cursor.oldest_trace_id);
+  }
+  return params;
+}
 
 export const shareApi = {
   /**
@@ -80,7 +92,12 @@ export const shareApi = {
    */
   async getSharedContent(
     shareId: string,
-    opts?: { sessionSkip?: number; sessionLimit?: number; eventLimit?: number },
+    opts?: {
+      sessionSkip?: number;
+      sessionLimit?: number;
+      eventLimit?: number;
+      cursor?: SessionTraceWindow;
+    },
   ): Promise<SharedContent> {
     // 手动带上 token（如果已登录），同时 skipAuth 避免未登录时 401 跳转登录页
     const token = await getValidAccessToken();
@@ -88,14 +105,13 @@ export const shareApi = {
     if (token) {
       headers["Authorization"] = `Bearer ${token}`;
     }
-    const params = new URLSearchParams();
+    const params = historyQuery(opts?.cursor);
     if (opts?.sessionSkip) params.set("session_skip", String(opts.sessionSkip));
     if (opts?.sessionLimit)
       params.set("session_limit", String(opts.sessionLimit));
     if (opts?.eventLimit) params.set("event_limit", String(opts.eventLimit));
-    const query = params.toString() ? `?${params.toString()}` : "";
     return authFetch<SharedContent>(
-      `${API_BASE}/api/share/public/${shareId}${query}`,
+      `${API_BASE}/api/share/public/${shareId}?${params}`,
       { skipAuth: true, headers },
     );
   },
@@ -107,15 +123,17 @@ export const shareApi = {
     shareId: string,
     sessionId: string,
     eventLimit?: number,
+    cursor?: SessionTraceWindow,
   ): Promise<SharedContentResponse> {
     const token = await getValidAccessToken();
     const headers: Record<string, string> = {};
     if (token) {
       headers["Authorization"] = `Bearer ${token}`;
     }
-    const query = eventLimit != null ? `?event_limit=${eventLimit}` : "";
+    const params = historyQuery(cursor);
+    if (eventLimit != null) params.set("event_limit", String(eventLimit));
     return authFetch<SharedContentResponse>(
-      `${API_BASE}/api/share/public/${shareId}/sessions/${sessionId}${query}`,
+      `${API_BASE}/api/share/public/${shareId}/sessions/${sessionId}?${params}`,
       { skipAuth: true, headers },
     );
   },
