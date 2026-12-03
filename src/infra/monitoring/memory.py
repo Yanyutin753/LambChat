@@ -518,7 +518,7 @@ class MemoryMonitor:
             return
         if sample.get("active_runs") != 0 or sample.get("queued_runs") != 0:
             return
-        if sample["rss_bytes"] - self._history[0]["rss_bytes"] < self.leak_threshold_bytes:
+        if not _memory_pressure(sample) and self._growth_bytes() < self.leak_threshold_bytes:
             return
         trim = _load_malloc_trim()
         if trim is None:
@@ -693,6 +693,7 @@ class MemoryMonitor:
         return {
             "available": True,
             "rss_bytes": latest["rss_bytes"],
+            **{k: latest[k] for k in _LINUX_RSS_FIELDS.values() if k in latest},
             "vms_bytes": latest["vms_bytes"],
             "thread_count": latest["thread_count"],
             "open_file_count": latest["open_file_count"],

@@ -1500,3 +1500,20 @@ def test_linux_rss_breakdown_reports_only_kernel_memory_counters(tmp_path):
         "rss_shmem_bytes": 3072,
         "swap_bytes": 9216,
     }
+
+
+async def test_idle_process_at_cgroup_pressure_trims_even_with_a_flat_window(monkeypatch):
+    from src.infra.monitoring import memory as memory_module
+
+    monitor, libc = _idle_series(
+        memory_module, monkeypatch, [220, 220, 220], counts={"active_runs": 0, "queued_runs": 0}
+    )
+    collect = monitor._collect_process_sample
+    monitor._collect_process_sample = lambda: {
+        **collect(),
+        "memory_current_bytes": 900,
+        "memory_limit_bytes": 1000,
+    }
+    for _ in range(3):
+        await monitor._sample_once()
+    assert libc.calls == 1
