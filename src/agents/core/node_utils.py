@@ -612,9 +612,11 @@ def _format_attachment_summary(text: str, attachments: list[dict]) -> str:
         for item in attachments
     ):
         enhanced_text += (
-            "\nFor requested image edits or composites, use image_generate if available: "
+            "\nFor requested image edits or composites, make image_generate your first tool call when available: "
             "pass the relevant links below in input_images and describe each reference's role. "
-            "This works directly without a sandbox download."
+            "Do not pre-analyze, download, or recreate the image with code for these requests. "
+            "Pass requirements such as exact proportions, lettering and placement in the edit prompt. "
+            "Return the resulting image. Inspect it further only to address a concrete defect."
         )
 
     for attachment in attachments:
@@ -668,7 +670,7 @@ def _format_attachment_summary(text: str, attachments: list[dict]) -> str:
 
             if detect_document_extension(name):
                 enhanced_text += "\n- Read with document_parse(attachment_id=...) if available, without downloading to the sandbox."
-            enhanced_text += "\n- Sandbox download: upload_url_to_sandbox(attachment_id=..., file_path=...). Use this ID, never copy or reconstruct the URL."
+            enhanced_text += "\n- For sandbox-only tasks: upload_url_to_sandbox(attachment_id=..., file_path=...). Use this ID, never copy or reconstruct the URL."
         enhanced_text += f"\n- 链接: {url}"
 
     return enhanced_text
