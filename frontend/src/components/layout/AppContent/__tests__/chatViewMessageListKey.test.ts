@@ -69,3 +69,7 @@ test("changing draft scope remounts the composer without replacing the message s
     /<ChatInput\s+key=\{draftKey \?\? sessionId\}/,
   );
 });
+
+test("the feedback provider preserves the live message subtree when the first send receives its session ID", () => {
+  expect(chatViewSource).toMatch(/<FeedbackProvider key=\{messageListSessionKey\}>/);
+});

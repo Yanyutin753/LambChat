@@ -605,6 +605,18 @@ def _format_attachment_summary(text: str, attachments: list[dict]) -> str:
 
     enhanced_text += "\n\n---\n**User Uploaded Attachments:**"
 
+    if any(
+        _is_image_attachment(item)
+        and (item.get("url") or item.get("original_url"))
+        and not (item.get("local_file") or item.get("localFile"))
+        for item in attachments
+    ):
+        enhanced_text += (
+            "\nFor requested image edits or composites, use image_generate if available: "
+            "pass the relevant links below in input_images and describe each reference's role. "
+            "This works directly without a sandbox download."
+        )
+
     for attachment in attachments:
         url = attachment.get("url") or attachment.get("original_url") or ""
         name = attachment.get("name", "未知文件")

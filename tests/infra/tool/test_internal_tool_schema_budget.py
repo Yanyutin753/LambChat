@@ -17,7 +17,6 @@ from src.infra.tool.human_tool.tool import AskHumanTool
 from src.infra.tool.image_analysis_tool import get_image_analysis_tool
 from src.infra.tool.image_generation_tool import (
     get_image_generation_tool,
-    get_reference_image_generation_tool,
 )
 from src.infra.tool.persona_preset_tool import get_persona_preset_tools
 from src.infra.tool.reveal_file_tool import get_reveal_file_tool
@@ -47,7 +46,6 @@ EXPECTED_TOOL_NAMES = {
     "env_var_list",
     "env_var_set",
     "image_analyze",
-    "image_edit_with_references",
     "image_generate",
     "reveal_file",
     "reveal_project",
@@ -74,7 +72,6 @@ def _scoped_tools() -> list[BaseTool]:
         AskHumanTool(),
         get_image_analysis_tool(),
         get_image_generation_tool(),
-        get_reference_image_generation_tool(),
         *get_persona_preset_tools(),
         get_reveal_file_tool(),
         get_reveal_project_tool(),
@@ -150,14 +147,6 @@ def test_closed_string_arguments_are_exposed_as_enums() -> None:
         ("image_generate", "input_fidelity"): ["low", "high"],
         ("image_generate", "quality"): ["auto", "low", "medium", "high"],
         ("image_generate", "output_format"): ["png", "jpeg", "webp"],
-        ("image_edit_with_references", "background"): [
-            "auto",
-            "opaque",
-            "transparent",
-        ],
-        ("image_edit_with_references", "input_fidelity"): ["low", "high"],
-        ("image_edit_with_references", "quality"): ["auto", "low", "medium", "high"],
-        ("image_edit_with_references", "output_format"): ["png", "jpeg", "webp"],
         ("save_persona_preset", "scope"): ["user", "global"],
         ("save_persona_preset", "visibility"): ["private", "public"],
         ("save_persona_preset", "status"): ["draft", "published", "archived"],
@@ -175,7 +164,6 @@ def test_compact_descriptions_keep_tool_selection_boundaries() -> None:
     required_markers = {
         "ask_human": ("choices", "fields", "确认"),
         "image_generate": ("generate", "edit", "reference"),
-        "image_edit_with_references": ("reference", "required"),
         "reveal_file": ("single file", "reveal_project"),
         "reveal_project": ("director", "folder"),
         "scheduled_task_create": ("date", "interval", "cron", "timezone"),

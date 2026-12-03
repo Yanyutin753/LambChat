@@ -284,6 +284,14 @@ def test_image_generate_description_mentions_reference_image_workflows() -> None
         assert keyword in description
 
 
+@pytest.mark.asyncio
+async def test_explicit_empty_references_do_not_generate_an_unrelated_image():
+    from src.infra.tool.image_generation_tool import image_generate
+
+    result = json.loads(await image_generate.coroutine(prompt="edit this", input_images=[]))
+    assert "input_images" in result["error"]
+
+
 def test_reference_image_generation_tool_requires_input_images() -> None:
     from src.infra.tool.image_generation_tool import get_reference_image_generation_tool
 
@@ -722,7 +730,7 @@ async def test_image_generate_with_input_images_uses_edits_endpoint(
     )
     assert captured["kwargs"]["data"]["prompt"] == "make it brighter"
     assert captured["kwargs"]["data"]["background"] == "auto"
-    assert captured["kwargs"]["data"]["input_fidelity"] == "low"
+    assert captured["kwargs"]["data"]["input_fidelity"] == "high"
     assert captured["kwargs"]["files"][0][0] == "image"
     assert (
         result["images"][0]["url"]

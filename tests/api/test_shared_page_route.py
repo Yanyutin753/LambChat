@@ -48,7 +48,8 @@ async def test_shared_page_route_injects_share_specific_seo(
         encoding="utf-8",
     )
 
-    async def _fake_get_shared_content(share_id: str, user=None):
+    async def _fake_get_shared_content(share_id: str, user=None, *, trace_limit):
+        assert trace_limit == 1
         assert share_id == "ssehSOzUgKnX"
         assert user is None
         return SimpleNamespace(
@@ -411,7 +412,8 @@ async def test_shared_page_renders_safe_business_errors_without_masking_server_e
         encoding="utf-8",
     )
 
-    async def unavailable_share(share_id: str, user=None):
+    async def unavailable_share(share_id: str, user=None, *, trace_limit):
+        assert trace_limit == 1
         raise error
 
     monkeypatch.setattr(api_main, "resolve_frontend_target", lambda *args: ("static", static_dir))

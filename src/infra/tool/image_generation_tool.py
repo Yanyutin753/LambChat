@@ -852,7 +852,7 @@ async def image_generate(
     input_fidelity: Annotated[
         Literal["low", "high"],
         "Reference preservation strength.",
-    ] = "low",
+    ] = "high",
     size: Annotated[
         str,
         "Pixel size or ratio such as 1024x1024, 2048x2048, auto, 1:1, or 16:9.",
@@ -868,9 +868,16 @@ async def image_generate(
     model: Annotated[str, MODEL_PARAM_DESCRIPTION] = "",
     runtime: Annotated[ToolRuntime, InjectedToolArg] = None,  # type: ignore[assignment]
 ) -> str:
-    """Generate from text, or edit when input_images contains reference URLs.
-    For 图生图/参考图/照着这张/基于这张 requests, pass those URLs and describe each
-    image's role in prompt; never silently fall back to text-only generation."""
+    """Generate or edit an image. For 图生图/参考图/照着这张/基于这张, compositing or
+    replacement, call this tool first with the source URLs in input_images and describe
+    each role, scale and details to preserve. Deliver the returned image; use further
+    analysis or edits only for a concrete defect or requested revision."""
+    if input_images == []:
+        return await _json_dumps_result(
+            {
+                "error": "Pass reference URLs in input_images for an edit, or omit input_images for text-only generation."
+            }
+        )
     return await _image_generate_impl(
         prompt=prompt,
         input_images=input_images,

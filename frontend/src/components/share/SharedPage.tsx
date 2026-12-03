@@ -31,6 +31,7 @@ import {
 import { BackIcon } from "../common/BackIcon";
 import { getFullUrl } from "../../services/api";
 import { shareApi } from "../../services/api/share";
+import { SharedHistoryPager } from "./SharedHistoryPager";
 import { useSharedPageTheme } from "./useSharedPageTheme";
 import type { SharedContentResponse } from "../../types";
 import { ChatMessage } from "../chat/ChatMessage";
@@ -150,7 +151,9 @@ export function SharedPage({
 
   useEffect(() => {
     if (initialData) {
-      setData(initialData);
+      setData((current) =>
+        current?.session.id === initialData.session.id ? current : initialData,
+      );
       setIsLoading(false);
       return;
     }
@@ -381,7 +384,7 @@ export function SharedPage({
     const metaParts: string[] = [];
     if (agentName) metaParts.push(agentName);
     if (data.session.model_name) metaParts.push(data.session.model_name);
-    if (messages.length > 0) metaParts.push(`${messages.length} messages`);
+    if (!data.has_more_traces && messages.length > 0) metaParts.push(`${messages.length} messages`);
 
     const conversationPreview =
       descLines.length > 0 ? descLines.join(" → ") : "";
@@ -615,7 +618,7 @@ export function SharedPage({
 
                   {/* Metadata */}
                   <div className="flex min-w-0 max-w-full flex-wrap items-center justify-center gap-x-4 gap-y-2">
-                    {messages.length > 0 && (
+                    {!data.has_more_traces && messages.length > 0 && (
                       <span className={metadataClassName}>
                         <MessageSquare size={11} />
                         {messages.length} {t("share.messages")}
@@ -652,7 +655,7 @@ export function SharedPage({
                         {data.session.model_name}
                       </span>
                     )}
-                    <span className={metadataClassName}>{readingTime}</span>
+                    {!data.has_more_traces && <span className={metadataClassName}>{readingTime}</span>}
                   </div>
                 </div>
 
@@ -698,6 +701,7 @@ export function SharedPage({
                 <div className="flex-1 h-px bg-theme-border" />
               </div>
 
+              <SharedHistoryPager content={data} onPage={setData} />
               {/* Messages */}
               {messages.length === 0 ? (
                 <div className="text-center pb-24 pt-12 sm:pb-32 sm:pt-16">
@@ -787,14 +791,15 @@ export function SharedPage({
               {data.session.created_at && (
                 <>
                   <span>{formatDate(data.session.created_at)}</span>
-                  <span className="w-0.5 h-0.5 rounded-full bg-theme-text-secondary" />
                 </>
               )}
-              <span>
-                {messages.length} {t("share.messages")}
-              </span>
-              <span className="w-0.5 h-0.5 rounded-full bg-theme-text-secondary" />
-              <span>{readingTime}</span>
+              {!data.has_more_traces && (
+                <>
+                  <span>{messages.length} {t("share.messages")}</span>
+                  <span className="w-0.5 h-0.5 rounded-full bg-theme-text-secondary" />
+                  <span>{readingTime}</span>
+                </>
+              )}
             </div>
 
             <a

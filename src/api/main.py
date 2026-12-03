@@ -891,7 +891,7 @@ def create_app() -> FastAPI:
             html_doc = await run_blocking_io(_read_index_html, index_file)
 
             try:
-                shared_content = await share.get_shared_content(share_id, user=None)
+                shared_content = await share.get_shared_content(share_id, user=None, trace_limit=1)
             except (AppError, HTTPException) as exc:
                 status = exc.http_status if isinstance(exc, AppError) else exc.status_code
                 if status not in (401, 404):

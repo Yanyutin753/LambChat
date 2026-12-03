@@ -249,3 +249,21 @@ test("public agent labels match the configured names and react to language chang
   await act(() => i18n.changeLanguage("zh"));
   expect(screen.getByText("研究助手")).toBeVisible();
 });
+
+test("a shared conversation can page beyond an empty window and retry with the same cursor", async () => {
+  const cursor = { oldest_trace_started_at: "2026-04-25T00:00:00Z", oldest_trace_id: "trace-1" };
+  api.getSessionContentInProject
+    .mockResolvedValueOnce({ ...content, has_more_traces: true, trace_window: cursor })
+    .mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValueOnce(content);
+  renderProject();
+  fireEvent.click(screen.getByRole("button", { name: "First conversation" }));
+  const panel = within(screen.getByRole("region", { name: "First conversation" }));
+  fireEvent.click(await panel.findByRole("button", { name: "Load earlier messages" }));
+  fireEvent.click(await panel.findByRole("button", { name: "Retry" }));
+  expect(await panel.findByText("No messages")).toBeVisible();
+  expect(api.getSessionContentInProject.mock.calls.slice(1)).toEqual([
+    ["project-link", "first", undefined, cursor],
+    ["project-link", "first", undefined, cursor],
+  ]);
+});
