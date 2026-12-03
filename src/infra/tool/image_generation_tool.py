@@ -868,7 +868,8 @@ async def image_generate(
     model: Annotated[str, MODEL_PARAM_DESCRIPTION] = "",
     runtime: Annotated[ToolRuntime, InjectedToolArg] = None,  # type: ignore[assignment]
 ) -> str:
-    """Generate or edit an image. For 图生图/参考图/照着这张/基于这张, compositing or
+    """Generate, edit or composite images (编辑图片、图片编辑、合成图片、图片合成).
+    For 图生图/参考图/照着这张/基于这张, compositing or
     replacement, call this tool first with the source URLs in input_images and describe
     each role, scale and details to preserve. Deliver the returned image; use further
     analysis or edits only for a concrete defect or requested revision."""
