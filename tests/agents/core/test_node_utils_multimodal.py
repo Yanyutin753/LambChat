@@ -116,11 +116,17 @@ def test_vision_model_keeps_image_url_in_text_summary_for_url_mode():
 
 @pytest.mark.parametrize("vision", [True, False])
 def test_uploaded_edit_references_are_routed_directly_without_a_sandbox(vision):
-    refs = [image_attachment(url=f"/api/upload/file/ref-{i}.png") for i in range(3)]
+    refs = [
+        image_attachment(id=f"ref-{i}", key=f"ref-{i}.png", url=f"/api/upload/file/ref-{i}.png")
+        for i in range(3)
+    ]
     content = build_human_message("合成这三张图", refs, supports_vision=vision).content
     text = content[0]["text"] if vision else content
     assert text.count("image_generate") == 1
     assert "input_images" in text
+    assert "first tool call" in text
+    assert "Do not pre-analyze" in text
+    assert "For sandbox-only tasks" in text
     for ref in refs:
         assert ref["url"] in text
 
