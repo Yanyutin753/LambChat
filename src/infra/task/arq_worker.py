@@ -12,6 +12,7 @@ from arq.typing import WorkerCoroutine
 from src.infra.distributed_validation import validate_distributed_runtime_settings
 from src.infra.goal_continuation import continue_persistent_goal, scan_persistent_goals
 from src.infra.logging import get_logger
+from src.infra.monitoring import get_memory_monitor
 from src.infra.storage.redis import get_redis_client
 from src.kernel.config import settings
 
@@ -583,6 +584,11 @@ async def _run_agent_payload(payload_store, payload, dispatch_id: str, run_id: s
         if task_manager._tasks.get(run_id) is owner:
             task_manager._tasks.pop(run_id)
             task_manager._run_info.pop(run_id, None)
+
+    try:
+        await get_memory_monitor().reclaim_finished_run()
+    except Exception as exc:
+        logger.warning("Completed run heap collection failed: %s", type(exc).__name__)
 
 
 async def update_user_message_search_index(ctx: dict[str, Any], run_id: str) -> None:

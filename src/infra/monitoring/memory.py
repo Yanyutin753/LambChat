@@ -10,6 +10,7 @@ import tracemalloc
 from collections import Counter, deque
 from datetime import datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from src.infra.async_utils import run_long_blocking_io
@@ -165,6 +166,8 @@ class MemoryMonitor:
 
         self._history: deque[dict[str, Any]] = deque(maxlen=max(1, self.history_limit))
         self._running = False
+        self.standalone_worker = False
+        self._last_run_collection: tuple[float, int] | None = None
         self._task: asyncio.Task[None] | None = None
         self._state_lock = asyncio.Lock()
         self._process = psutil.Process(os.getpid()) if psutil is not None else None
@@ -191,11 +194,12 @@ class MemoryMonitor:
     ):
         return await run_long_blocking_io(func, timeout=timeout)
 
-    async def start(self) -> None:
+    async def start(self, *, standalone_worker: bool = False) -> None:
         """Start the background monitor if enabled."""
         if self._running or not settings.MEMORY_MONITOR_ENABLED:
             return
         self._running = True
+        self.standalone_worker = standalone_worker
 
         if psutil is None:
             self._last_error = "psutil is not installed"
@@ -541,6 +545,49 @@ class MemoryMonitor:
             _format_bytes_as_mb(after) if after is not None else "unknown",
             int(self._idle_trim_cooldown),
         )
+
+    async def reclaim_finished_run(self) -> None:
+        """Release completed graph cycles before the next large checkpoint restore."""
+        if not self.standalone_worker or not self.idle_trim_enabled:
+            return
+        from src.infra.task.manager import get_local_task_counts
+
+        async with self._state_lock:
+            if any(get_local_task_counts().values()):
+                return
+            before = self._current_rss()
+            limit = _cgroup_memory().get("memory_limit_bytes")
+            if not before or not limit or before * 2 < limit:
+                return
+            now = monotonic()
+            if self._last_run_collection is not None:
+                last_time, last_rss = self._last_run_collection
+                if (
+                    now - last_time < _IDLE_TRIM_COOLDOWN_SECONDS
+                    and before < last_rss + self.leak_threshold_bytes
+                ):
+                    return
+            trim = _load_malloc_trim()
+            if trim is None:
+                return
+
+            def collect_and_trim() -> int:
+                collected = gc.collect()
+                trim(0)
+                return collected
+
+            self._last_run_collection = (now, before)
+            collected = await self._run_monitor_blocking(collect_and_trim)
+            after = self._current_rss()
+            self._last_run_collection = (now, after if after is not None else before)
+            logger.info(
+                "[MemoryMonitor] completed run heap collection objects=%d "
+                "rss_before=%s rss_after=%s elapsed_ms=%.0f",
+                collected,
+                _format_bytes_as_mb(before),
+                _format_bytes_as_mb(after) if after is not None else "unknown",
+                (monotonic() - now) * 1000,
+            )
 
     def _current_rss(self) -> int | None:
         if self._process is None:

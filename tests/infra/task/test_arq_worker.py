@@ -1134,7 +1134,18 @@ async def test_run_agent_task_deletes_payload_after_success(
     monkeypatch.setattr(arq_worker, "get_registered_executor", lambda key: _executor_fn)
     monkeypatch.setattr(arq_worker, "get_concurrency_limiter", lambda: limiter)
 
+    reclaimed = []
+
+    async def reclaim():
+        assert not task_manager._tasks
+        assert payload_store.deleted == ["run-1"]
+        reclaimed.append(True)
+
+    monkeypatch.setattr(
+        arq_worker, "get_memory_monitor", lambda: SimpleNamespace(reclaim_finished_run=reclaim)
+    )
     await arq_worker.run_agent_task({"payload_store": payload_store}, "run-1")
 
+    assert reclaimed == [True]
     assert payload_store.deleted == ["run-1"]
     assert limiter.release_calls == [("user-1", "run-1", True)]
