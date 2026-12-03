@@ -299,6 +299,7 @@ def _configure(monkeypatch: pytest.MonkeyPatch, **values: Any) -> None:
         "SEARXNG_BASE_URL": "",
         "SEARXNG_API_KEY": "",
         "KEENABLE_API_KEY": "",
+        "SPECSTREAM_API_KEYS": "",
     }
     defaults.update(values)
     for key, value in defaults.items():
@@ -610,3 +611,121 @@ async def test_keenable_with_key_uses_keyed_endpoint(monkeypatch: pytest.MonkeyP
 def test_keenable_is_not_in_auto_chain(monkeypatch: pytest.MonkeyPatch) -> None:
     _configure(monkeypatch, WEB_SEARCH_PROVIDER="auto")
     assert "keenable" not in wsp.resolve_provider_chain()
+
+
+# ---------------------------------------------------------------------------
+# SpecStream
+# ---------------------------------------------------------------------------
+
+
+def _ok_specstream() -> _FakeResponse:
+    return _FakeResponse(
+        json_data={
+            "data": {
+                "sources": [
+                    {
+                        "url": "https://s/1",
+                        "title": "S",
+                        "snippet": "snip",
+                        "published": "2026-11-01",
+                        "highlights": ["ignored"],
+                    },
+                    {"title": "no url", "snippet": "dropped"},
+                    {
+                        "url": "https://s/2",
+                        "title": "H",
+                        "snippet": None,
+                        "published": None,
+                        "highlights": ["first", "second"],
+                    },
+                ]
+            }
+        }
+    )
+
+
+async def test_specstream_search_reads_sources_inside_data() -> None:
+    client = _FakeHttpClient([_ok_specstream()])
+
+    out = await wsp.specstream_search(client, "ss-k", "hello", 50, None)
+
+    req = client.requests[0]
+    assert req["method"] == "GET"
+    assert req["url"] == wsp.SPECSTREAM_SEARCH_URL
+    assert req["params"] == {"q": "hello", "num": 20, "speed": "fast"}
+    assert req["headers"]["Authorization"] == "Bearer ss-k"
+    assert out["provider"] == "specstream"
+    assert [r["url"] for r in out["results"]] == ["https://s/1", "https://s/2"]
+    assert out["results"][0]["snippet"] == "snip"
+    assert out["results"][0]["published_date"] == "2026-11-01"
+    assert out["results"][1]["snippet"] == "first second"
+    assert out["results"][1]["published_date"] is None
+
+
+async def test_specstream_search_rejects_top_level_sources() -> None:
+    client = _FakeHttpClient([_FakeResponse(json_data={"sources": [{"url": "https://s/1"}]})])
+
+    with pytest.raises(wsp.ProviderRequestError) as exc_info:
+        await wsp.specstream_search(client, "ss-k", "hello", 5, None)
+
+    assert exc_info.value.status_code == 502
+
+
+async def test_specstream_search_surfaces_error_message() -> None:
+    client = _FakeHttpClient(
+        [
+            _FakeResponse(
+                status_code=402,
+                json_data={"error": {"code": "insufficient_credit", "message": "Out of credit"}},
+            )
+        ]
+    )
+
+    with pytest.raises(wsp.ProviderRequestError) as exc_info:
+        await wsp.specstream_search(client, "ss-k", "hello", 5, None)
+
+    assert exc_info.value.status_code == 402
+    assert str(exc_info.value) == "Out of credit"
+
+
+async def test_specstream_rotates_keys_after_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure(monkeypatch, WEB_SEARCH_PROVIDER="specstream", SPECSTREAM_API_KEYS="ss-a,ss-b")
+    r429 = _FakeResponse(
+        status_code=429,
+        headers={"retry-after": "5"},
+        json_data={"error": {"code": "rate_limited", "message": "Busy"}},
+    )
+    client = _fake_client(monkeypatch, [r429, _ok_specstream()])
+
+    out = await wsp.execute_web_search("hello", 5, None)
+
+    assert out["success"] is True
+    assert out["provider"] == "specstream"
+    keys_used = [r["headers"]["Authorization"] for r in client.requests]
+    assert keys_used == ["Bearer ss-a", "Bearer ss-b"]
+
+
+async def test_specstream_without_keys_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure(monkeypatch, WEB_SEARCH_PROVIDER="specstream")
+    client = _fake_client(monkeypatch, [])
+
+    out = await wsp.execute_web_search("hello", 5, None)
+
+    assert out["success"] is False
+    assert client.requests == []
+
+
+async def test_specstream_time_range_is_not_supported(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure(monkeypatch, WEB_SEARCH_PROVIDER="specstream", SPECSTREAM_API_KEYS="ss-a")
+    client = _fake_client(monkeypatch, [])
+
+    out = await wsp.execute_web_search("hello", 5, "week")
+
+    assert out["success"] is False
+    assert "specstream: time_range is not supported" in out["details"]
+    assert client.requests == []
+
+
+def test_specstream_is_not_in_auto_chain(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure(monkeypatch, WEB_SEARCH_PROVIDER="auto", SPECSTREAM_API_KEYS="ss-a")
+    assert "specstream" not in wsp.resolve_provider_chain()

@@ -3955,6 +3955,7 @@
     "KEENABLE_API_KEY": "Keenable API 키 (선택 사항; keenable 선택 시 키 없이도 사용 가능)",
     "SEARXNG_API_KEY": "SearXNG API 키 (인증 없는 인스턴스는 비워 두기)",
     "SEARXNG_BASE_URL": "SearXNG 인스턴스 URL (예: https://searx.example)",
+    "SPECSTREAM_API_KEYS": "SpecStream API 키. 쉼표로 구분하여 로테이션 (specstream 선택 시에만 사용)",
     "SESSION_TITLE_API_BASE": "호환성을 위해 유지되는 기존 설정입니다. 제목 생성의 provider, API base, key는 선택한 모델 설정에서 가져옵니다.",
     "SESSION_TITLE_API_KEY": "호환성을 위해 유지되는 기존 설정입니다. 제목 생성의 provider, API base, key는 선택한 모델 설정에서 가져옵니다.",
     "SESSION_TITLE_MODEL": "세션 제목 생성에 사용할 모델 설정입니다. 비워두면 기본 모델을 사용합니다. 기존 모델 값도 계속 지원됩니다.",
