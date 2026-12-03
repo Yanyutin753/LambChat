@@ -1483,3 +1483,37 @@ async def test_snapshot_timeout_closes_the_window_instead_of_stalling_every_samp
     assert monitor._reactive is None
     assert tracemalloc_calls.stopped == 1
     assert any("snapshot timed out" in message for message in caplog.messages)
+
+
+def test_linux_rss_breakdown_reports_only_kernel_memory_counters(tmp_path):
+    from src.infra.monitoring.memory import _linux_rss_breakdown
+
+    status = tmp_path / "status"
+    assert _linux_rss_breakdown(status) == {}
+    status.write_text(
+        "Name:\tworker\nRssAnon:\t100 kB\nRssFile:\t20 kB\n"
+        "RssShmem:\t3 kB\nVmSwap:\t9 kB\nVmRSS:\t123 kB\n"
+    )
+    assert _linux_rss_breakdown(status) == {
+        "rss_anon_bytes": 102400,
+        "rss_file_bytes": 20480,
+        "rss_shmem_bytes": 3072,
+        "swap_bytes": 9216,
+    }
+
+
+async def test_idle_process_at_cgroup_pressure_trims_even_with_a_flat_window(monkeypatch):
+    from src.infra.monitoring import memory as memory_module
+
+    monitor, libc = _idle_series(
+        memory_module, monkeypatch, [220, 220, 220], counts={"active_runs": 0, "queued_runs": 0}
+    )
+    collect = monitor._collect_process_sample
+    monitor._collect_process_sample = lambda: {
+        **collect(),
+        "memory_current_bytes": 900,
+        "memory_limit_bytes": 1000,
+    }
+    for _ in range(3):
+        await monitor._sample_once()
+    assert libc.calls == 1

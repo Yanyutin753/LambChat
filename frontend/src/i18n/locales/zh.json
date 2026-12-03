@@ -316,6 +316,7 @@
     "selectModeDesc": "切换助手模式"
   },
   "agentConfig": {
+    "channelFailures": "渠道累计调用失败",
     "addFirstModel": "添加第一个模型",
     "addModel": "添加模型",
     "advancedConfig": "高级配置",

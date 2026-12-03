@@ -32,6 +32,30 @@ _IDLE_TRIM_MAX_COOLDOWN_SECONDS = 3600.0
 _IDLE_TRIM_MIN_GAIN = 0.02
 
 
+_LINUX_RSS_FIELDS = {
+    "RssAnon": "rss_anon_bytes",
+    "RssFile": "rss_file_bytes",
+    "RssShmem": "rss_shmem_bytes",
+    "VmSwap": "swap_bytes",
+}
+
+
+def _linux_rss_breakdown(path: Path = Path("/proc/self/status")) -> dict[str, int]:
+    try:
+        lines = path.read_bytes().splitlines()
+    except OSError:
+        return {}
+    result = {}
+    for line in lines:
+        key, _, raw = line.partition(b":")
+        field = _LINUX_RSS_FIELDS.get(key.decode("ascii", errors="replace"))
+        if field:
+            parts = raw.split()
+            if len(parts) == 2 and parts[1] == b"kB" and parts[0].isdigit():
+                result[field] = int(parts[0]) * 1024
+    return result
+
+
 def _cgroup_memory() -> dict[str, int]:
     for current, limit in (
         ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.max"),
@@ -284,6 +308,11 @@ class MemoryMonitor:
                         f"active_runs={sample.get('active_runs')}",
                         f"window_seconds={(now - self._history[0]['timestamp']).total_seconds()}",
                     ]
+                    alert_parts.extend(
+                        f"{field}={sample[field]}"
+                        for field in _LINUX_RSS_FIELDS.values()
+                        if field in sample
+                    )
                     growth_summary = self._format_growth_summary(self._last_alert)
                     if growth_summary is not None:
                         alert_parts.append(f"top_growth={growth_summary}")
@@ -333,6 +362,7 @@ class MemoryMonitor:
             "process_started_at": getattr(self._process, "create_time", lambda: None)(),
             **get_local_task_counts(),
             **_cgroup_memory(),
+            **_linux_rss_breakdown(),
         }
 
     def _capture_diagnostics_snapshot(self) -> dict[str, Any]:
@@ -488,7 +518,7 @@ class MemoryMonitor:
             return
         if sample.get("active_runs") != 0 or sample.get("queued_runs") != 0:
             return
-        if sample["rss_bytes"] - self._history[0]["rss_bytes"] < self.leak_threshold_bytes:
+        if not _memory_pressure(sample) and self._growth_bytes() < self.leak_threshold_bytes:
             return
         trim = _load_malloc_trim()
         if trim is None:
@@ -663,6 +693,7 @@ class MemoryMonitor:
         return {
             "available": True,
             "rss_bytes": latest["rss_bytes"],
+            **{k: latest[k] for k in _LINUX_RSS_FIELDS.values() if k in latest},
             "vms_bytes": latest["vms_bytes"],
             "thread_count": latest["thread_count"],
             "open_file_count": latest["open_file_count"],

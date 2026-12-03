@@ -839,3 +839,14 @@ async def test_list_enabled_by_ids_or_values_skips_invalid_model_docs() -> None:
     result = await storage.list_enabled_by_ids_or_values(["model-good", "model-poisoned"])
 
     assert [m.id for m in result] == ["model-good"]
+
+
+async def test_record_channel_failure_increments_only_matching_config():
+    from unittest.mock import AsyncMock
+
+    storage = ModelStorage()
+    storage._collection = AsyncMock()
+    await storage.record_channel_failure("channel-a", 429)
+    storage._collection.update_one.assert_awaited_once_with(
+        {"id": "channel-a"}, {"$inc": {"channel_failures.429": 1}}
+    )

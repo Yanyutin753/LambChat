@@ -316,6 +316,7 @@
     "selectModeDesc": "エージェントモードを切り替え"
   },
   "agentConfig": {
+    "channelFailures": "チャネルの累計呼び出し失敗",
     "addFirstModel": "最初のモデルを追加",
     "addModel": "モデルを追加",
     "advancedConfig": "詳細設定",
