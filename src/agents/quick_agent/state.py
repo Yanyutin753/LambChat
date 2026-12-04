@@ -10,6 +10,8 @@ search/team 的内层图同款格式，跨 agent 切换会话时历史双向互�
 from typing import Annotated, Any, Dict, List, NotRequired, Optional
 
 from deepagents import DeepAgentState
+from deepagents.middleware.summarization import SummarizationEvent
+from langchain.agents.middleware.types import PrivateStateAttr
 from langgraph.channels import EphemeralValue
 
 
@@ -31,6 +33,7 @@ class QuickAgentState(DeepAgentState):
 
     input: str
     session_id: str
+    _summarization_event: Annotated[NotRequired[SummarizationEvent | None], PrivateStateAttr]
     output: str
     agent_handoff: NotRequired[dict[str, Any] | None]
     attachments: Optional[List[Dict[str, Any]]]

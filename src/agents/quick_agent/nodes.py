@@ -10,6 +10,7 @@ AgentEventProcessor 统一转成 message:chunk 与 token:usage 事件。
 from typing import Any, Dict
 from uuid import uuid4
 
+from deepagents.middleware.summarization import SummarizationMiddleware
 from langchain_core.messages import SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.runnables.config import merge_configs
@@ -90,7 +91,9 @@ async def quick_agent_node(state: Dict[str, Any], config: RunnableConfig) -> Dic
     user_input = state.get("input", "")
     attachments = state.get("attachments") or []
     supports_vision = False
-    history = state.get("messages", [])
+    history = SummarizationMiddleware._apply_event_to_messages(
+        state.get("messages", []), state.get("_summarization_event")
+    )
     if attachments or any(isinstance(message.content, list) for message in history):
         resolved_vision = agent_options.get("_resolved_supports_vision")
         if resolved_vision is None:
