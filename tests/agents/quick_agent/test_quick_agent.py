@@ -489,3 +489,31 @@ async def test_quick_fallback_reprepares_original_images_for_its_own_mode(
     assert primary.calls[0][1].content[0]["image_url"]["url"] == "https://storage.example/fresh"
     assert fallback.calls[0][1].content[0]["image_url"]["url"].startswith("data:image/png;base64,")
     assert history.content[0]["image_url"]["url"] == original
+
+
+async def test_quick_graph_uses_checkpoint_summary_without_rewriting_history(monkeypatch):
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from src.agents.quick_agent.graph import QuickAgent
+
+    model = _FakeModel(reply="answer")
+    _patch_model(monkeypatch, model)
+    builder = GraphBuilder(QuickAgentState)
+    QuickAgent().build_graph(builder)
+    graph = builder.compile(checkpointer=MemorySaver())
+    config = {"configurable": {"thread_id": "summarized-session"}}
+    old = HumanMessage("archived material", id="archived")
+    recent = HumanMessage("keep this detail", id="retained")
+    state = _state("continue", [old, recent])
+    state["_summarization_event"] = {
+        "summary_message": HumanMessage("earlier decisions"),
+        "cutoff_index": 1,
+        "cutoff_message_id": "retained",
+    }
+    await graph.ainvoke(state, config)
+    assert [msg.content for msg in model.calls[0][1:]] == [
+        "earlier decisions",
+        "keep this detail",
+        "continue",
+    ]
+    assert old in (await graph.aget_state(config)).values["messages"]
