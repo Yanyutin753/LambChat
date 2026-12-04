@@ -6,6 +6,7 @@
   的纯轮询更进一步：单 key 额度耗尽或限速时自动换下一个 key）；
 - auto 模式按 anysearch → deepseek → tavily → brave → searxng 顺序回退，钉死某供应商时不回退。
 - keenable 无需 key（公开端点），只在显式选择时使用，不参与 auto；KEENABLE_API_KEY 可选。
+- specstream 使用 SPECSTREAM_API_KEYS 轮询，只在显式选择时使用，不参与 auto。
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
 KEENABLE_PUBLIC_SEARCH_URL = "https://api.keenable.ai/v1/search/public"
 KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
 KEENABLE_SNIPPET_MAX_CHARS = 1000
+SPECSTREAM_SEARCH_URL = "https://api.specstream.ai/v1/web-search"
 
 # 归一化 time_range（Tavily/SearXNG 原生支持，Brave 映射为 freshness）
 _TIME_RANGE_ALIASES = {"d": "day", "w": "week", "m": "month", "y": "year"}
@@ -51,6 +53,7 @@ _PROVIDER_KEY_SETTINGS = {
     "deepseek": "DEEPSEEK_API_KEYS",
     "tavily": "TAVILY_API_KEYS",
     "brave": "BRAVE_API_KEYS",
+    "specstream": "SPECSTREAM_API_KEYS",
 }
 _PROVIDER_ORDER = ("anysearch", "deepseek", "tavily", "brave", "searxng")
 
@@ -499,6 +502,86 @@ async def keenable_search(
     return _result(query=query, provider="keenable", results=results)
 
 
+# ---------------------------------------------------------------------------
+# SpecStream
+# ---------------------------------------------------------------------------
+
+
+def _specstream_error_message(response: httpx.Response) -> str:
+    """SpecStream 错误体为 {"error": {"code", "message", "details"}}，只取 message。"""
+    try:
+        body = response.json()
+    except Exception:
+        return ""
+    error = body.get("error") if isinstance(body, dict) else None
+    return (_clean(error.get("message")) or "") if isinstance(error, dict) else ""
+
+
+async def specstream_search(
+    client: httpx.AsyncClient,
+    api_key: str,
+    query: str,
+    max_results: int,
+    time_range: str | None,
+) -> dict[str, Any]:
+    """SpecStream：fast 档位；结果在 data.sources 下，错误信息在 error.message。"""
+    params: dict[str, Any] = {
+        "q": query,
+        "num": max(1, min(int(max_results), 20)),
+        "speed": "fast",
+    }
+
+    async with unpriced_usage(operation="web_search", provider="specstream") as observe:
+        response = await client.get(
+            SPECSTREAM_SEARCH_URL,
+            params=params,
+            headers={"Accept": "application/json", "Authorization": f"Bearer {api_key}"},
+        )
+        observe(response=response)
+        try:
+            _raise_for_status(response)
+        except ProviderRequestError as exc:
+            raise ProviderRequestError(
+                exc.status_code,
+                _specstream_error_message(response) or "SpecStream request failed",
+                exc.retry_after,
+            ) from None
+        try:
+            body = response.json()
+        except ValueError:
+            raise ProviderRequestError(502, "Invalid SpecStream response") from None
+        data = body.get("data") if isinstance(body, dict) else None
+        sources = data.get("sources") if isinstance(data, dict) else None
+        if not isinstance(sources, list):
+            raise ProviderRequestError(502, "Invalid SpecStream response")
+        observe(response=response, result_count=len(sources))
+
+    results = []
+    for item in sources:
+        if not isinstance(item, dict):
+            continue
+        url = _clean(item.get("url")) or ""
+        if not url.startswith(("http://", "https://")):
+            continue
+        highlights = item.get("highlights")
+        highlight_text = (
+            " ".join(h.strip() for h in highlights if isinstance(h, str) and h.strip())
+            if isinstance(highlights, list)
+            else ""
+        )
+        results.append(
+            {
+                "title": _clean(item.get("title")) or "",
+                "url": url,
+                "snippet": _clean(item.get("snippet")) or highlight_text,
+                "score": None,
+                "favicon_url": None,
+                "published_date": _clean(item.get("published")),
+            }
+        )
+    return _result(query=query, provider="specstream", results=results)
+
+
 PROVIDER_FUNCS: dict[str, Callable[..., Any]] = {
     "anysearch": anysearch_search,
     "deepseek": deepseek_search,
@@ -506,6 +589,7 @@ PROVIDER_FUNCS: dict[str, Callable[..., Any]] = {
     "brave": brave_search,
     "searxng": searxng_search,
     "keenable": keenable_search,
+    "specstream": specstream_search,
 }
 
 
@@ -645,6 +729,9 @@ async def execute_web_search(
         # AnySearch has no documented time filter; never silently return unfiltered results.
         if provider == "anysearch" and time_range:
             errors.append("anysearch: time_range is not supported")
+            continue
+        if provider == "specstream" and time_range:
+            errors.append("specstream: time_range is not supported")
             continue
         if provider == "keenable":
             if time_range:

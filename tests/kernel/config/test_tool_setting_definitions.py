@@ -28,6 +28,7 @@ def test_web_search_settings_are_registered() -> None:
         "SEARXNG_BASE_URL": "",
         "SEARXNG_API_KEY": "",
         "KEENABLE_API_KEY": "",
+        "SPECSTREAM_API_KEYS": "",
     }
     for key, default in expected_defaults.items():
         assert Settings.model_fields[key].default == default
@@ -41,6 +42,7 @@ def test_web_search_settings_are_registered() -> None:
         "brave",
         "searxng",
         "keenable",
+        "specstream",
     ]
     assert TOOLS_SETTING_DEFINITIONS["DEEPSEEK_API_KEYS"]["is_sensitive"] is True
     assert TOOLS_SETTING_DEFINITIONS["TAVILY_API_KEYS"]["is_sensitive"] is True
@@ -48,6 +50,7 @@ def test_web_search_settings_are_registered() -> None:
     assert TOOLS_SETTING_DEFINITIONS["BRAVE_API_KEYS"]["is_sensitive"] is True
     assert TOOLS_SETTING_DEFINITIONS["SEARXNG_API_KEY"]["is_sensitive"] is True
     assert TOOLS_SETTING_DEFINITIONS["KEENABLE_API_KEY"]["is_sensitive"] is True
+    assert TOOLS_SETTING_DEFINITIONS["SPECSTREAM_API_KEYS"]["is_sensitive"] is True
     assert TOOLS_SETTING_DEFINITIONS["SEARXNG_BASE_URL"].get("is_sensitive") is not True
     for key in expected_defaults:
         if key not in ("ENABLE_WEB_SEARCH", "DEEPSEEK_API_KEYS"):
