@@ -84,7 +84,20 @@ def _apply_prompt_cache_control(messages: list[BaseMessage]) -> list[BaseMessage
         and last_human > 0
         and not isinstance(result[last_human - 1], SystemMessage)
     ):
-        for boundary in range(last_human - 1, -1, -1):
+        boundary_start = last_human - 1
+        answer = result[boundary_start]
+        # A reply with 20 text blocks puts the prior request outside the
+        # provider's lookback. Anchor the input that actually wrote the entry.
+        if isinstance(answer, AIMessage) and isinstance(answer.content, list):
+            text_blocks = sum(
+                bool(block)
+                if isinstance(block, str)
+                else block.get("type") == "text" and bool(block.get("text"))
+                for block in answer.content
+            )
+            if text_blocks >= 20:
+                boundary_start -= 1
+        for boundary in range(boundary_start, -1, -1):
             if isinstance(result[boundary], SystemMessage):
                 break
             marked = _mark_last_block(result, boundary)

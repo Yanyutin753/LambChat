@@ -15,10 +15,9 @@ from src.infra.llm.quota import is_quota_error
 def create_subagent_parent_tools(sessions, subagent_id: str):
     @tool
     async def send_parent_message(message: str, runtime: ToolRuntime) -> dict:
-        """Send progress, evidence or a question to your parent agent's mailbox.
-        Delivery is queued and returns immediately. A running parent receives it
-        at its next execution boundary; an idle parent is not restarted.
-        This does not pause your work or replace your final report."""
+        """Notify the parent of a blocker, question or finding it can act on before completion.
+        Otherwise return the final result directly. Mail is queued without pausing your work
+        or restarting an idle parent."""
         return await sessions.send_parent(
             subagent_id,
             message,

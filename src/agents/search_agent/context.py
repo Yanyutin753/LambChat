@@ -328,23 +328,6 @@ class SearchAgentContext:
         except Exception as e:
             logger.warning(f"[SearchAgentContext] Failed to load internal tools: {e}")
 
-        try:
-            from src.infra.tool.env_var_tool import get_env_var_tools
-
-            existing_tool_names = {getattr(tool, "name", "") for tool in self.tools}
-            existing_tool_names.update(
-                getattr(tool, "name", "") for tool in self._deferred_system_tools
-            )
-            env_var_tools = [
-                tool
-                for tool in get_env_var_tools()
-                if getattr(tool, "name", "") not in existing_tool_names
-            ]
-            self.tools.extend(env_var_tools)
-            logger.info(f"[SearchAgentContext] Added {len(env_var_tools)} env var tools")
-        except Exception as e:
-            logger.warning(f"[SearchAgentContext] Failed to load env var tools: {e}")
-
         # 沙箱专属工具
         if settings.ENABLE_SANDBOX:
             from src.infra.tool.upload_url_tool import get_upload_url_tool

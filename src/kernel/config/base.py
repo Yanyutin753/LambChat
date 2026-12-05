@@ -104,6 +104,7 @@ class Settings(BaseSettings):
     LLM_KV_CACHE: bool = (
         True  # OpenAI 协议携带 KV 缓存参数（会话级 prompt_cache_key；responses 另含 include/store）
     )
+    LLM_RESPONSES_CACHE_BASE_URLS: list[str] = Field(default_factory=list)
     LLM_REQUEST_HEADERS: str = ""  # JSON 对象，覆盖模型请求的防封默认头（如 User-Agent）
     DEEPAGENT_SUMMARIZATION_TRIGGER_RATIO: float = 0.70  # 触发摘要的上下文占比（原 0.85）
     DEEPAGENT_SUMMARIZATION_KEEP_RATIO: float = 0.15  # 摘要后保留的上下文占比（原 0.10）

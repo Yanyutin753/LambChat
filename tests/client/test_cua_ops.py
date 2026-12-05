@@ -74,7 +74,7 @@ class _FakeBackend:
     def ax_trusted(self) -> bool:
         return True
 
-    def frontmost_pid(self) -> int | None:
+    def frontmost_pid(self, *, timeout_ms=5000) -> int | None:
         return 4242
 
     def list_apps(self) -> list[dict[str, Any]]:
@@ -380,7 +380,7 @@ def test_type_with_index_writes_value_without_foreground(
     """带 index 的 type 走 set_value 免前台——后台窗口也能输入,
     不再一律 foreground_required(生产实测 Windows Edge 地址框即此坑)。"""
     # 前台是别的应用,元素路径仍必须成功
-    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda: 9999)
+    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda **kwargs: 9999)
     cua_ops.handle_cua_op("cua_state", {"pid": 4242})
     result = cua_ops.handle_cua_op("cua_type", {"pid": 4242, "index": 2, "text": "今日新闻"})
     assert result == {"ok": True, "strategy": "a11y", "method": "set_value"}
@@ -391,7 +391,7 @@ def test_type_with_index_writes_value_without_foreground(
 def test_type_without_index_still_requires_foreground(
     fake_backend: _FakeBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda: 9999)
+    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda **kwargs: 9999)
     result = cua_ops.handle_cua_op("cua_type", {"pid": 4242, "text": "hello"})
     assert result["error"] == "foreground_required"
 
@@ -400,7 +400,7 @@ def test_type_index_unsettable_element_hints_activate(
     fake_backend: _FakeBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """元素不可直写且不在前台:报 foreground_required 并指路 activate。"""
-    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda: 9999)
+    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda **kwargs: 9999)
     fake_backend.set_value_error = KeyError("not settable")
     cua_ops.handle_cua_op("cua_state", {"pid": 4242})
     result = cua_ops.handle_cua_op("cua_type", {"pid": 4242, "index": 1, "text": "x"})
@@ -471,7 +471,7 @@ def test_failed_value_write_is_not_replayed_as_typing(fake_backend, monkeypatch)
 def test_unknown_foreground_refuses_keyboard_injection(
     fake_backend: _FakeBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda: None)
+    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda **kwargs: None)
     result = cua_ops.handle_cua_op("cua_key", {"pid": 4242, "text": "return"})
     assert result["error"] == "foreground_required"
 
@@ -517,7 +517,7 @@ def test_failed_screenshot_probe_is_not_reported_as_ready(fake_backend, monkeypa
 def test_element_scroll_prefers_native_accessibility_without_foreground(fake_backend, monkeypatch):
     cua_ops.handle_cua_op("cua_state", {"pid": 4242})
     calls = []
-    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda: None)
+    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda **kwargs: None)
     monkeypatch.setattr(
         fake_backend,
         "scroll_element",
@@ -561,7 +561,7 @@ def test_capture_rejects_invalid_window_bounds_before_reading_pixels(
 
 
 def test_background_state_keeps_tree_but_refuses_screen_region(fake_backend, monkeypatch):
-    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda: 100)
+    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda **kwargs: 100)
     monkeypatch.setattr(
         cua_ops, "_capture", lambda bounds, window=None: pytest.fail("background pixels captured")
     )
@@ -572,7 +572,7 @@ def test_background_state_keeps_tree_but_refuses_screen_region(fake_backend, mon
 
 
 def test_state_preserves_observation_when_foreground_pid_is_unavailable(fake_backend, monkeypatch):
-    def unavailable():
+    def unavailable(**kwargs):
         raise RuntimeError("desktop unavailable")
 
     monkeypatch.setattr(fake_backend, "frontmost_pid", unavailable)
@@ -780,7 +780,7 @@ def test_click_unactionable_cell_falls_back_only_in_foreground(
     fake_backend, monkeypatch, foreground
 ):
     cua_ops.handle_cua_op("cua_state", {"pid": 4242})
-    fake_backend.frontmost_pid = lambda: 4242 if foreground else 202
+    fake_backend.frontmost_pid = lambda **kwargs: 4242 if foreground else 202
 
     def unsupported(*args):
         raise KeyError("no actions")
@@ -997,7 +997,7 @@ def test_crop_clips_element_to_window():
 
 def test_focus_lost_during_capture_discards_pixels(fake_backend, monkeypatch):
     focus = [4242]
-    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda: focus[0])
+    monkeypatch.setattr(fake_backend, "frontmost_pid", lambda **kwargs: focus[0])
 
     def capture(bounds, window=None):
         focus[0] = 100
@@ -1178,7 +1178,7 @@ def test_state_marks_single_output_budget_and_keeps_observation(fake_backend, mo
 @pytest.mark.parametrize("action", ["Focus", "SetFocus", "focus", "Hover"])
 def test_physical_element_action_requires_foreground(fake_backend, action):
     cua_ops.handle_cua_op("cua_state", {"pid": 4242})
-    fake_backend.frontmost_pid = lambda: 999
+    fake_backend.frontmost_pid = lambda **kwargs: 999
     result = cua_ops.handle_cua_op(
         "cua_action", {"pid": 4242, "target": {"type": "element", "index": 1}, "action": action}
     )
@@ -1209,3 +1209,52 @@ def test_transparent_window_has_no_observable_screenshot(fake_backend, monkeypat
     result = cua_ops.handle_cua_op("cua_state", {"pid": 4242, "include_screenshot": True})
     assert result["screenshot"]["error"] == "screenshot_failed"
     assert result["state"]
+
+
+def test_key_uses_only_the_live_checked_observed_window(fake_backend, monkeypatch):
+    cua_ops.handle_cua_op("cua_state", {"pid": 4242})
+    picks = []
+    original = fake_backend.pick_window
+
+    def pick(pid, window_id):
+        picks.append(window_id)
+        return original(pid, window_id)
+
+    monkeypatch.setattr(fake_backend, "pick_window", pick)
+    result = cua_ops.handle_cua_op("cua_key", {"pid": 4242, "text": "return"})
+    assert result["ok"]
+    assert picks == [0]
+
+
+def test_window_disappearing_after_capture_preserves_tree_and_discards_pixels(
+    fake_backend, monkeypatch
+):
+    def capture(bounds, window):
+        def missing(pid, window_id):
+            raise KeyError("window closed")
+
+        monkeypatch.setattr(fake_backend, "pick_window", missing)
+        return {"data": "private pixels", "width": 100, "height": 80}
+
+    monkeypatch.setattr(cua_ops, "_capture", capture)
+    result = cua_ops.handle_cua_op("cua_state", {"pid": 4242, "include_screenshot": True})
+    assert result["element_count"] == 3
+    assert result["screenshot"]["error"] == "foreground_required"
+    assert "data" not in result["screenshot"]
+    assert cua_ops._get_observation(4242, 0).screenshot is None
+
+
+def test_optional_foreground_hints_have_a_short_deadline_but_input_checks_keep_default(
+    fake_backend, monkeypatch
+):
+    deadlines = []
+
+    def foreground(*, timeout_ms=None):
+        deadlines.append(timeout_ms)
+        return 4242
+
+    monkeypatch.setattr(fake_backend, "frontmost_pid", foreground)
+    assert cua_ops.handle_cua_op("cua_apps", {})["apps"][0]["active"]
+    assert "state" in cua_ops.handle_cua_op("cua_state", {"pid": 4242})
+    assert cua_ops.handle_cua_op("cua_key", {"pid": 4242, "text": "return"})["ok"]
+    assert deadlines == [250, 250, None]

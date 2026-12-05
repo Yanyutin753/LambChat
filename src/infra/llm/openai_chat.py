@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlparse
@@ -174,14 +175,21 @@ class LambChatOpenAIChatModel(QuotaChatMixin, ChatOpenAI):
         # 落在同一缓存机器。/v1/responses 与 /v1/chat/completions 两种线
         # 格式都注入（SDK 3.6.0 起后者同样支持该字段，替代 user 做缓存
         # 路由）；显式传入优先。同步路径在线程池中丢失上下文，属预期。
-        # 仅官方端点注入：第三方网关严格校验未知字段时会 4xx（工单 2）。
-        if payload.get("prompt_cache_key") is None:
-            if getattr(settings, "LLM_KV_CACHE", True) and is_official_openai_base_url(
-                getattr(self, "openai_api_base", None)
+        if payload.get("prompt_cache_key") is None and settings.LLM_KV_CACHE:
+            key = current_responses_prompt_cache_key()
+            base = str(self.openai_api_base or "").rstrip("/")
+            if key and is_official_openai_base_url(base):
+                payload["prompt_cache_key"] = key
+            elif (
+                key
+                and "input" in payload
+                and base
+                and any(
+                    base == endpoint.rstrip("/")
+                    for endpoint in settings.LLM_RESPONSES_CACHE_BASE_URLS
+                )
             ):
-                key = current_responses_prompt_cache_key()
-                if key:
-                    payload["prompt_cache_key"] = key
+                payload["prompt_cache_key"] = hashlib.sha256(key.encode()).hexdigest()
         return payload
 
     async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:

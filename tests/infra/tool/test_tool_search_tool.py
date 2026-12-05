@@ -182,3 +182,27 @@ async def test_assistant_discovery_preserves_nested_prompt_and_workspace_definit
     assert '"ProjectWorkspace"' in result
     assert '"machineId"' in result
     assert '"runtime"' not in result
+
+
+async def test_discovery_omits_redundant_field_labels_but_preserves_named_fields():
+    from types import SimpleNamespace
+
+    fields = {
+        "title": {"type": "string", "title": "Title", "description": "Document title"},
+        "item_count": {"type": "integer", "title": "Item Count", "minimum": 1},
+        "mode": {"type": "string", "title": "Output encoding", "enum": ["title", "raw"]},
+    }
+    tool = SimpleNamespace(
+        name="label_probe",
+        description="Read a labeled document",
+        args_schema={"type": "object", "properties": fields, "required": ["title"]},
+    )
+    manager = DeferredToolManager([tool], "schema-test")
+    result = await ToolSearchTool(manager)._arun("select:label_probe")
+    assert '"title":"Item Count"' not in result
+    assert '"title":"Title"' not in result
+    assert '"title":{"type":"string","description":"Document title"}' in result
+    assert '"title":"Output encoding"' in result
+    assert '"minimum":1' in result
+    assert '"required":["title"]' in result
+    assert fields["item_count"]["title"] == "Item Count"

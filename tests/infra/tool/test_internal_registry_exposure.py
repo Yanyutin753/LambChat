@@ -230,3 +230,12 @@ def _current_active_account(monkeypatch):
             )
         ),
     )
+
+
+def test_nullable_desktop_parameters_keep_their_native_catalog_types():
+    from src.infra.tool.computer_use_tool import computer_use
+
+    fields = {p["name"]: p for p in internal_registry._extract_tool_parameters(computer_use)}
+    for name, kind in {"pid": "integer", "args": "array", "x": "number"}.items():
+        assert fields[name]["type"] == kind
+        assert not fields[name]["required"]

@@ -200,17 +200,27 @@ def _extract_tool_parameters(tool: BaseTool) -> list[dict[str, Any]]:
         return []
 
     try:
-        schema = args_schema if isinstance(args_schema, dict) else args_schema.schema()
+        if isinstance(args_schema, dict):
+            schema = args_schema
+        elif hasattr(args_schema, "model_json_schema"):
+            schema = args_schema.model_json_schema()
+        else:
+            schema = args_schema.schema()
         properties = schema.get("properties", {})
         required = set(schema.get("required", []))
         parameters = []
         for param_name, param_info in properties.items():
             if param_name == "runtime" or not isinstance(param_info, dict):
                 continue
+            field_type = param_info.get("type")
+            if not field_type:
+                variants = [v for v in param_info.get("anyOf", []) if v.get("type") != "null"]
+                if len(variants) == 1:
+                    field_type = variants[0].get("type")
             parameters.append(
                 {
                     "name": param_name,
-                    "type": param_info.get("type", "string"),
+                    "type": field_type or "string",
                     "description": param_info.get("description", ""),
                     "required": param_name in required,
                     "default": param_info.get("default"),

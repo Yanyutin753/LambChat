@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -30,19 +31,43 @@ def _format_offset(current: datetime) -> str:
     return "+00:00"
 
 
+def _format_timestamp(user_timezone: str | None, now: datetime | None) -> str:
+    current = _coerce_now(now)
+    tz, timezone_label = _resolve_timezone(user_timezone)
+    localized = current.astimezone(tz)
+    timestamp = localized.strftime("%Y-%m-%d %H:%M:%S")
+    return f"{timestamp} {_format_offset(localized)} {timezone_label}"
+
+
 def format_user_message_with_timestamp(
     content: str,
     user_timezone: str | None,
     now: datetime | None = None,
 ) -> str:
-    current = _coerce_now(now)
-    tz, timezone_label = _resolve_timezone(user_timezone)
-    localized = current.astimezone(tz)
-    timestamp = localized.strftime("%Y-%m-%d %H:%M:%S")
-    return (
-        f"[User message sent at: {timestamp} {_format_offset(localized)} {timezone_label}] "
-        f"{content}"
-    )
+    return f"[User message sent at: {_format_timestamp(user_timezone, now)}] {content}"
+
+
+# Bind only standalone requests for the invocation clock. Quoted instructions,
+# timezone conversions and tasks with additional steps keep their original text.
+_CLOCK_REQUESTS = (
+    (
+        re.compile(
+            r"(?:(?:an? (?:older|earlier)|the (?:previous|last)) run started at [0-9]{2}:[0-9]{2}\.\s+)?"
+            r"(?:output|return|report|show) (?:only )?(?P<clock>this run(?:'s)? start time|"
+            r"the start time of this run|the current run's start time) (?:as|in) HH:MM(?: format)?[.!]?",
+            re.IGNORECASE,
+        ),
+        " ({})",
+    ),
+    (
+        re.compile(
+            r"(?:上次(?:运行|任务)[于在]\s*[0-9]{2}:[0-9]{2}\s*(?:启动|开始)。\s*)?"
+            r"请?(?:只|仅)?(?:返回|输出|报告)(?P<clock>本次(?:运行|任务)?的?(?:启动|开始)时间)"
+            r"[，,]\s*格式为?\s*HH:MM[。.]?"
+        ),
+        "（{}）",
+    ),
+)
 
 
 def format_scheduled_message_with_timestamp(
@@ -50,12 +75,15 @@ def format_scheduled_message_with_timestamp(
     user_timezone: str | None,
     now: datetime | None = None,
 ) -> str:
-    return format_user_message_with_timestamp(
-        content + "\n\nThe timestamp above is this scheduled run's real system clock time. "
-        "When reporting this run's time, use that timestamp in the requested format. "
-        "Do not guess the time or advance timestamps from previous replies. "
-        "After any wait, label the supplied timestamp as the run time, "
-        "not as a newly read current time.",
-        user_timezone,
-        now=now,
+    timestamp = _format_timestamp(user_timezone, now)
+    for pattern, annotation in _CLOCK_REQUESTS:
+        match = pattern.fullmatch(content)
+        if match:
+            end = match.end("clock")
+            content = content[:end] + annotation.format(timestamp[11:16]) + content[end:]
+            break
+    return (
+        f"{content}\n\nScheduler metadata for this invocation: run start = "
+        f"{timestamp}. "
+        "Use this local time if the task asks when this run started."
     )

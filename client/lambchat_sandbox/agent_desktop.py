@@ -101,7 +101,7 @@ def _windows_desktop_locked() -> bool:
 
 
 class AgentDesktopBackend:
-    driver_name = "agent-desktop-1.3.1"
+    driver_name = "agent-desktop-1.4.0"
 
     def __init__(self, binary: Path):
         self.binary = binary
@@ -111,8 +111,8 @@ class AgentDesktopBackend:
     def ax_trusted(self) -> bool:
         return self._call("permissions")["accessibility"]["state"] == "granted"
 
-    def frontmost_pid(self) -> int | None:
-        windows = self._call("list-windows")
+    def frontmost_pid(self, *, timeout_ms: int = 5000) -> int | None:
+        windows = self._call("list-windows", "--timeout-ms", str(timeout_ms))
         focused = {w["pid"] for w in windows if w.get("is_focused") is True}
         return next(iter(focused)) if len(focused) == 1 else None
 

@@ -285,17 +285,18 @@ class BaseGraphAgent(ABC):
         子 agent 都继承同一个 key，对齐 Codex 的会话级缓存路由语义。
         """
         # Bind before each pull: stream watchdogs may execute each pull in a new Task.
+        cache_scope = kwargs.pop("cache_scope", None) or session_id
         stream = self._stream(message, session_id, user_id=user_id, **kwargs)
         try:
             while True:
                 try:
-                    with session_prompt_cache_key(session_id):
+                    with session_prompt_cache_key(cache_scope):
                         event = await anext(stream)
                 except StopAsyncIteration:
                     break
                 yield event
         finally:
-            with session_prompt_cache_key(session_id):
+            with session_prompt_cache_key(cache_scope):
                 await stream.aclose()
 
     async def _stream(

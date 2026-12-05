@@ -972,3 +972,55 @@ async def test_distributed_recommendation_is_durable_before_node_returns(monkeyp
     assert enqueue.await_args.args[1:3] == ("question", "answer")
     assert enqueue.await_args.args[-1] == "zh"
     generate.assert_not_awaited()
+
+
+async def test_recommendation_history_excludes_only_the_current_rendered_user_message():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from langchain_core.messages import HumanMessage
+
+    from src.agents.core.recommendations import _recommendation_history
+
+    current = HumanMessage("Audit receipts.\n\nScheduler metadata for this run.", id="new")
+    earlier = current.model_copy(update={"id": "old"})
+    graph = SimpleNamespace(
+        aget_state=AsyncMock(
+            return_value=SimpleNamespace(
+                values={"messages": [earlier, HumanMessage("Keep the first receipt."), current]}
+            )
+        )
+    )
+    history = await _recommendation_history(
+        "Audit receipts.", "Done", graph, {}, current_message=current
+    )
+    assert history.count("Scheduler metadata for this run.") == 1
+    assert "Keep the first receipt." in history
+
+
+@pytest.mark.parametrize(
+    ("name", "options", "low"),
+    [
+        ("glm-5.3", {}, True),
+        ("glm-5.2", {}, False),
+        ("glm-5.3", {"effort": "high"}, False),
+        ("glm-5.3", {"output_config": {"effort": "high"}}, False),
+        ("glm-5.3", {"thinking": {"type": "disabled"}}, False),
+        ("glm-5.3", {"max_tokens": 256}, False),
+    ],
+)
+def test_recommendation_effort_only_changes_unconfigured_compatible_model(name, options, low):
+    from src.agents.core.recommendations import _recommendation_model
+    from src.infra.llm.anthropic_chat import LambChatAnthropicChatModel
+
+    original = LambChatAnthropicChatModel(model=name, api_key="test", **options)
+    message = [HumanMessage("Recommend follow-up questions.")]
+    before = original._get_request_payload(message)
+    selected = _recommendation_model(original)
+    payload = selected._get_request_payload(message)
+    if low:
+        assert payload["thinking"] == {"type": "enabled", "budget_tokens": 1024}
+        assert payload["output_config"]["effort"] == "low"
+    else:
+        assert selected is original
+    assert original._get_request_payload(message) == before

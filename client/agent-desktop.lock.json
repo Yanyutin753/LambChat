@@ -1,13 +1,13 @@
 {
-  "version": "1.3.1",
-  "source_commit": "b0b7277bea09b770ef9d1fb45aad667bc432cd57",
+  "version": "1.4.0",
+  "source_commit": "43d839c169979447d3f2773193fc99e41ee7fcde",
   "repository": "vercel-labs/agent-desktop",
   "assets": {
-    "aarch64-apple-darwin": "9b7b7cfc74892eab46c2c85d6cb7dc4863bf8dab0a222cfcfb8ae4604c69c86c",
-    "aarch64-pc-windows-msvc": "805f1f61890f9983fceaf38cda94a37a049c379435d65607db5cedd22c8ef97b",
-    "aarch64-unknown-linux-gnu": "438990a703fbeb19775596c341c3701435e80adbfa1b2f64b82ff17567d5573b",
-    "x86_64-apple-darwin": "469da10cfb68928c58caff88b92b30526e0ca895ac06bc86b7f533b1d9b309b3",
-    "x86_64-pc-windows-msvc": "6ee4b1e078f4e78792e79f16e32e4a78b9919464aa3c55629b7e27ed53a08c13",
-    "x86_64-unknown-linux-gnu": "ca77b6b75034eeb12e537dd8c0a4f2a3424119253f38b7e6bd79ba0d2fef1264"
+    "aarch64-apple-darwin": "39f611c44c6e1b3619356bc081f535030b3e096df7e8a39994eb9667417a6fb2",
+    "aarch64-pc-windows-msvc": "acc9a548e0363799fb23db382f8347b2bc8f7942bbd000cd97942ab724658bb7",
+    "aarch64-unknown-linux-gnu": "40132c7eb6d9e4393137ba6a6700848c3114966cd75fea45618bbd72e0be898d",
+    "x86_64-apple-darwin": "4ebddfbb7f0bb46d6ae08a46f30a02a14943cef0a6bbdefcc5aa9508018c59f6",
+    "x86_64-pc-windows-msvc": "d06458d3780ff3e39816940d863e3e81cb3b5150ce35d9da482b36f0f832dcad",
+    "x86_64-unknown-linux-gnu": "f602cc8c33374a99bdb03d9af3ebe1abc36b0216d18c6914cb780960139cf6f3"
   }
 }

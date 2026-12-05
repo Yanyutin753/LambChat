@@ -18,6 +18,7 @@ LambChat 的模型实例按 (模型, 参数) 全局 LRU 缓存、跨会话共享
 
 from __future__ import annotations
 
+import hashlib
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from typing import Iterator, Optional
@@ -31,13 +32,15 @@ _responses_prompt_cache_key: ContextVar[Optional[str]] = ContextVar(
 
 
 def _sanitize_prompt_cache_key(session_id: object) -> Optional[str]:
-    """非字符串/空白/超长的 session_id 一律视为无 key（跳过注入）。"""
+    """短 ID 保持兼容，长 ID 使用完整内容的定长摘要。"""
     if not isinstance(session_id, str):
         return None
     key = session_id.strip()
     if not key:
         return None
-    return key[:_PROMPT_CACHE_KEY_MAX_LENGTH]
+    if len(key) > _PROMPT_CACHE_KEY_MAX_LENGTH:
+        return hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return key
 
 
 def set_responses_prompt_cache_key(session_id: object) -> Token[Optional[str]]:
