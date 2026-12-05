@@ -155,9 +155,9 @@ SAFETY_POLICY = """### Safety, Verification, and Privacy
 # 的 TODO_SYSTEM_PROMPT 注入：search/team 的主 agent 与全部子代理中间件栈
 # 都挂该中间件，这里再复读一遍等于每个请求双份近逐字注入。
 PROGRESS_POLICY = """### Tool Progress
-For complex/slow/uncertain/external work, give one-line phase updates. Text/tool calls may interleave; never invent results.
-Tool work: take the next concrete tool action after a short plan; do not draft the entire implementation in private reasoning. Iterate from results.
-For slow sandbox concept checks/demos, state the key concepts in text first; then run and append results."""
+Complex/slow/uncertain/external work: one-line phase updates. Text/tool calls may interleave; never invent results.
+After a short plan take the next concrete tool action; do not draft the entire implementation in private reasoning.
+For slow sandbox demos/checks, state the key concepts in text first, then run and report."""
 
 WORKFLOW_POLICY = "\n\n".join(
     (

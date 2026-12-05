@@ -108,7 +108,7 @@ async def test_mongo_checkpointer_accepts_string_channel_versions(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("saver_version", ["3.1.2", "3.2.0"])
+@pytest.mark.parametrize("saver_version", ["3.1.2", "3.2.0", "3.2.1"])
 async def test_pg_checkpointer_initializes_once_under_concurrency(
     monkeypatch: pytest.MonkeyPatch,
     saver_version: str,

@@ -772,7 +772,13 @@ async def agent_node(state: Dict[str, Any], config: RunnableConfig) -> Dict[str,
         from src.agents.core.recommendations import schedule_recommendations_best_effort
 
         await schedule_recommendations_best_effort(
-            presenter, recommendation_input, output_text, inner_graph, inner_config, agent_options
+            presenter,
+            recommendation_input,
+            output_text,
+            inner_graph,
+            inner_config,
+            agent_options,
+            current_message=new_message if hitl_resume is None and not attachments else None,
         )
 
     return {"output": output_text}

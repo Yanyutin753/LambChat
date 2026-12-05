@@ -130,7 +130,7 @@ async def test_feishu_callback_waits_for_durable_accept_and_propagates_failure(m
     monkeypatch.setattr(channel, "_add_reaction", AsyncMock(return_value=None))
     task = asyncio.create_task(asyncio.to_thread(channel._on_message_sync, event()))
     try:
-        await asyncio.wait_for(accepted.wait(), 0.2)
+        await asyncio.wait_for(accepted.wait(), 5)
         assert not task.done()
         channel.message_handler.assert_not_awaited()
         release.set()

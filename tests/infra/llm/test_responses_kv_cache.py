@@ -178,7 +178,7 @@ def test_blank_session_id_yields_no_key() -> None:
         assert current_responses_prompt_cache_key() is None
 
 
-def test_overlong_session_id_is_truncated() -> None:
+def test_overlong_session_id_fits_key_limit() -> None:
     with session_prompt_cache_key("s" * 100):
         assert len(current_responses_prompt_cache_key() or "") == 64
 
@@ -305,7 +305,8 @@ def test_official_base_url_keeps_responses_cache_defaults() -> None:
     assert model.store is False
 
 
-async def test_agent_cache_key_survives_separate_stream_pull_tasks():
+@pytest.mark.parametrize("scope", [None, "schedule-scope"])
+async def test_agent_cache_key_survives_separate_stream_pull_tasks(scope):
     import asyncio
 
     from src.agents.core.base import BaseGraphAgent
@@ -321,13 +322,13 @@ async def test_agent_cache_key_survives_separate_stream_pull_tasks():
                 observed.append(current_responses_prompt_cache_key())
                 yield {"event": "chunk"}
 
-    stream = Agent().stream("hello", "cache-session")
+    stream = Agent().stream("hello", "cache-session", cache_scope=scope)
     try:
         await asyncio.create_task(anext(stream))
         await asyncio.create_task(anext(stream))
     finally:
         await asyncio.create_task(stream.aclose())
-    assert observed == ["cache-session", "cache-session"]
+    assert observed == [scope or "cache-session"] * 2
     assert current_responses_prompt_cache_key() is None
 
 
@@ -362,3 +363,54 @@ async def test_cancelled_agent_stream_cleans_up_with_key_and_restores_caller():
         await stream.aclose()
         assert current_responses_prompt_cache_key() == "caller"
     assert observed == ["cache-session", "cache-session"]
+
+
+def test_responses_continuation_reuses_prefix_without_colliding_long_session_keys():
+    from langchain_core.messages import AIMessage
+
+    model = _responses_model()
+    messages = [HumanMessage(content="Compare both records.")]
+    common = "s" * 64
+    with session_prompt_cache_key(common + "-first"):
+        first = model._get_request_payload(messages)
+        continued = model._get_request_payload(
+            [*messages, AIMessage(content="They match."), HumanMessage(content="Explain.")]
+        )
+    with session_prompt_cache_key(common + "-second"):
+        other = model._get_request_payload(messages)
+    assert continued["input"][: len(first["input"])] == first["input"]
+    assert continued["prompt_cache_key"] == first["prompt_cache_key"]
+    assert other["prompt_cache_key"] != first["prompt_cache_key"]
+
+
+def test_opted_in_responses_gateway_gets_opaque_key_only_at_its_configured_base(monkeypatch):
+    from src.infra.llm.client import LLMClient
+
+    base = "https://gateway.example/v1"
+    monkeypatch.setattr(settings, "LLM_RESPONSES_CACHE_BASE_URLS", [base + "/"], raising=False)
+    with session_prompt_cache_key("private-session"):
+        for endpoint, fmt, allowed in [
+            (base, "responses", True),
+            (base + "/other", "responses", False),
+            (base, "chat_completions", False),
+        ]:
+            model = LLMClient._create_model(
+                "openai", "gpt-5.2", api_base=endpoint, api_key="fixture", api_format=fmt
+            )
+            key = model._get_request_payload([HumanMessage(content="hi")]).get("prompt_cache_key")
+            if allowed:
+                assert key and len(key) == 64 and "private-session" not in key
+            else:
+                assert key is None
+
+
+def test_standalone_schedule_routing_scope_stays_with_owner_and_task():
+    from src.infra.scheduler.runner import _standalone_cache_scope
+
+    assert _standalone_cache_scope("sch_a_12345678", "12345678-1", "u") == _standalone_cache_scope(
+        "sch_a_abcdef12_retry2", "abcdef12-2", "u"
+    )
+    assert _standalone_cache_scope("sch_a_12345678", "12345678-1", "u") != _standalone_cache_scope(
+        "sch_a_12345678", "12345678-1", "v"
+    )
+    assert _standalone_cache_scope("sch_a_12345678", "deadbeef-1", "u") is None

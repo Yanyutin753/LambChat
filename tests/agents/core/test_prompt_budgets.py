@@ -27,3 +27,13 @@ async def test_large_skill_inventory_budget() -> None:
     ]
 
     assert len(await build_skills_prompt(skills)) <= 1200
+
+
+def test_model_facing_prompt_and_desktop_description_budgets() -> None:
+    from src.agents.quick_agent.prompt import QUICK_SYSTEM_PROMPT
+    from src.agents.team_agent.prompt import TEAM_ROUTER_SYSTEM_PROMPT
+    from src.infra.tool.computer_use_tool import computer_use
+
+    assert len(QUICK_SYSTEM_PROMPT) <= 900
+    assert len(TEAM_ROUTER_SYSTEM_PROMPT) <= 750
+    assert len(computer_use.description) <= 4500

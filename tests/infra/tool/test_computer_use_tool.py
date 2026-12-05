@@ -836,3 +836,21 @@ async def test_screenshot_size_is_preserved_from_upload_receipt(monkeypatch):
     monkeypatch.setattr(cut, "upload_binary_blocks", upload)
     result = json.loads(await cut._format_result({"screenshot": {"data_b64": "abcd"}}))
     assert result["screenshot"]["size"] == 12345
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"action": "launch", "url": "https://example.com", "app": "Browser"},
+        {"action": "launch", "url": "https://example.com", "args": ["file"]},
+        {"action": "scroll", "pid": 42, "x": 10},
+        {"action": "click", "pid": 42, "index": 1, "x": 10, "y": 10},
+    ],
+)
+async def test_rejects_ambiguous_targets_before_dispatch(arguments, monkeypatch):
+    async def unexpected(*args, **kwargs):
+        pytest.fail("ambiguous input reached the relay")
+
+    monkeypatch.setattr(cut, "dispatch_local_call", unexpected)
+    result = await _call(**arguments, runtime=_runtime())
+    assert result.startswith("ERROR invalid_arguments")

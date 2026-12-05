@@ -387,3 +387,15 @@ async def test_internal_discovery_survives_next_turn_without_large_mcp_catalog(
     await context.get_tools()
     assert context.deferred_manager.discovered_names == ["update_assistant", "list_assistants"]
     restore.assert_awaited_once_with("chief-session")
+
+
+@pytest.mark.parametrize(
+    "module,cls", [(search_context, SearchAgentContext), (team_context, TeamAgentContext)]
+)
+async def test_registry_excluded_env_tools_stay_excluded(monkeypatch, lean_settings, module, cls):
+    monkeypatch.setattr(
+        module, "get_internal_tools_by_exposure_for_user", AsyncMock(return_value=([], []))
+    )
+    context = cls(session_id="session-1", user_id="user-1")
+    await context.setup()
+    assert not any(tool.name.startswith("env_var_") for tool in context.tools)

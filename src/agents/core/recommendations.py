@@ -10,6 +10,7 @@ from collections.abc import Callable, Coroutine
 from contextvars import Context
 from typing import Annotated, Any
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.runnables.config import var_child_runnable_config
@@ -326,6 +327,8 @@ def format_history_from_messages(
     current_user_input: str = "",
     current_output: str = "",
     max_chars: int = _HISTORY_MAX_CHARS,
+    *,
+    current_message: HumanMessage | None = None,
 ) -> str:
     """Format conversation history from graph state messages."""
     events: list[dict[str, Any]] = []
@@ -351,6 +354,14 @@ def format_history_from_messages(
                 and metadata.get("lambchat_evidence_snapshot") is True
             ):
                 continue
+            if current_message is not None and current_message.id:
+                message_id = (
+                    message.get("id") if isinstance(message, dict) else getattr(message, "id", None)
+                )
+                if message_id == current_message.id and content == _message_content(
+                    current_message
+                ):
+                    continue
             if current_input and content == current_input:
                 continue
             events.append(
@@ -526,6 +537,28 @@ async def _parse_questions(raw_text: str) -> list[str]:
         return []
 
 
+def _recommendation_model(model: BaseChatModel) -> BaseChatModel:
+    """Use low effort for short suggestions on GLM channels that support it."""
+    from src.infra.llm.anthropic_chat import LambChatAnthropicChatModel
+    from src.infra.llm.providers import is_zhipu_thinking_model
+    from src.infra.llm.thinking import _resolve_anthropic_thinking
+
+    if (
+        not isinstance(model, LambChatAnthropicChatModel)
+        or not is_zhipu_thinking_model(model.model)
+        or model.thinking is not None
+        or model.reasoning_effort is not None
+        or "effort" in (model.output_config or {})
+    ):
+        return model
+    thinking, effort, _ = _resolve_anthropic_thinking(model.model, {"level": "low"})
+    if effort != "low" or not thinking:
+        return model
+    if model.max_tokens is not None and model.max_tokens <= thinking["budget_tokens"]:
+        return model
+    return model.model_copy(update={"thinking": thinking, "reasoning_effort": effort})
+
+
 async def generate_recommend_questions(
     user_input: str,
     output_text: str = "",
@@ -559,9 +592,7 @@ async def generate_recommend_questions(
         }
         if model_value:
             model_kwargs["model"] = model_value
-        model = await LLMClient.get_model(
-            **model_kwargs,
-        )
+        model = _recommendation_model(await LLMClient.get_model(**model_kwargs))
         messages = [
             SystemMessage(content=build_recommend_system_prompt(response_language)),
             HumanMessage(content=prompt),
@@ -666,7 +697,12 @@ def schedule_recommend_questions(
 
 
 async def _recommendation_history(
-    user_input: str, output_text: str, inner_graph: Any, inner_config: Any
+    user_input: str,
+    output_text: str,
+    inner_graph: Any,
+    inner_config: Any,
+    *,
+    current_message: HumanMessage | None = None,
 ) -> str:
     history_messages: list[Any] = []
     try:
@@ -687,6 +723,7 @@ async def _recommendation_history(
         history_messages,
         current_user_input=user_input,
         current_output=output_text,
+        current_message=current_message,
     )
 
 
@@ -697,6 +734,8 @@ def schedule_recommend_questions_from_state(
     inner_graph: Any,
     inner_config: Any,
     response_language: str | None = None,
+    *,
+    current_message: HumanMessage | None = None,
 ) -> asyncio.Task[None]:
     """Best-effort concurrent recommendation scheduling from existing graph state."""
 
@@ -704,7 +743,7 @@ def schedule_recommend_questions_from_state(
         if not user_input or getattr(presenter, "recommend_questions_recorded", False):
             return
         history_context = await _recommendation_history(
-            user_input, output_text, inner_graph, inner_config
+            user_input, output_text, inner_graph, inner_config, current_message=current_message
         )
         questions = await generate_recommend_questions(
             user_input,
@@ -725,6 +764,8 @@ async def schedule_recommendations_best_effort(
     inner_graph: Any,
     inner_config: Any,
     agent_options: dict[str, Any] | None = None,
+    *,
+    current_message: HumanMessage | None = None,
 ) -> None:
     """三个 agent 节点共用的尽力而为推荐调度入口（失败只记 debug 日志）。"""
     if not user_input or getattr(presenter, "recommend_questions_recorded", False):
@@ -736,7 +777,7 @@ async def schedule_recommendations_best_effort(
             from src.infra.task.recommendations import enqueue_recommendation
 
             history_context = await _recommendation_history(
-                user_input, output_text, inner_graph, inner_config
+                user_input, output_text, inner_graph, inner_config, current_message=current_message
             )
             await enqueue_recommendation(
                 presenter,
@@ -753,6 +794,7 @@ async def schedule_recommendations_best_effort(
             inner_graph,
             inner_config,
             response_language=(agent_options or {}).get("response_language"),
+            current_message=current_message,
         )
     except Exception as exc:
         logger.debug("Failed to schedule recommended questions: %s", exc)

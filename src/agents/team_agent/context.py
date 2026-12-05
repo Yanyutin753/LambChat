@@ -308,23 +308,6 @@ class TeamAgentContext:
         except Exception as e:
             logger.warning(f"[TeamAgentContext] Failed to load internal tools: {e}")
 
-        try:
-            from src.infra.tool.env_var_tool import get_env_var_tools
-
-            existing_tool_names = {getattr(tool, "name", "") for tool in self.tools}
-            existing_tool_names.update(
-                getattr(tool, "name", "") for tool in self._deferred_system_tools
-            )
-            env_var_tools = [
-                tool
-                for tool in get_env_var_tools()
-                if getattr(tool, "name", "") not in existing_tool_names
-            ]
-            self.tools.extend(env_var_tools)
-            logger.info(f"[TeamAgentContext] Added {len(env_var_tools)} env var tools")
-        except Exception as e:
-            logger.warning(f"[TeamAgentContext] Failed to load env var tools: {e}")
-
         # MCP 工具延迟加载（不在 setup 时初始化）
         logger.info("[TeamAgentContext] MCP tools will be lazy loaded on first use")
 

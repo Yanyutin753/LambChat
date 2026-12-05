@@ -1156,3 +1156,11 @@ async def test_parent_approval_pauses_running_child_without_claiming_cancellatio
         assert model.i == 1
     finally:
         await sessions.close(preserve_approvals=False)
+
+
+def test_child_mail_guidance_keeps_completed_work_on_the_final_return_path():
+    from src.infra.tool.subagent_tool import create_subagent_parent_tools
+
+    (mail,) = create_subagent_parent_tools(None, "child")
+    assert "return the final result directly" in mail.description.lower()
+    assert "before completion" in mail.description.lower()

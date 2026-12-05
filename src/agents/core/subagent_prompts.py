@@ -82,13 +82,13 @@ def get_memory_guide() -> str:
     return guide
 
 
-_SUBAGENT_BASE = """You are a subagent completing a scoped objective. Stay within scope, prefer evidence, name uncertainty, verify checkable claims, and hand results to the main agent rather than promising the user a final outcome."""
+_SUBAGENT_BASE = """Complete only the assigned objective. Verify claims, state uncertainty, and hand evidence to the main agent."""
 
 DEFAULT_SUBAGENT_PROMPT = "\n\n".join((_SUBAGENT_BASE, WORKFLOW_POLICY, HANDOFF_POLICY))
 DETAILED_SUBAGENT_PROMPT = "\n\n".join(
     (
         _SUBAGENT_BASE,
-        "Your activity is recorded. Investigate thoroughly enough for a reliable handoff.",
+        "Your activity is recorded. Investigate until the handoff is reliable.",
         WORKFLOW_POLICY,
         HANDOFF_POLICY,
     )
@@ -100,7 +100,7 @@ SUBAGENT_PROMPT = DETAILED_SUBAGENT_PROMPT
 DETAILED_SUBAGENT_READ_ONLY_PROMPT = "\n\n".join(
     (
         _SUBAGENT_BASE,
-        "Your activity is recorded. Investigate thoroughly enough for a reliable handoff.",
+        "Your activity is recorded. Investigate until the handoff is reliable.",
         WORKFLOW_READ_ONLY_POLICY,
         HANDOFF_POLICY,
     )

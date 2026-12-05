@@ -125,3 +125,11 @@ def test_todo_system_prompt_breaks_overthinking_loops() -> None:
 
     assert "Act over endless reasoning" in TODO_SYSTEM_PROMPT
     assert "call a tool now" in TODO_SYSTEM_PROMPT
+
+
+def test_tool_agents_batch_independent_reads_but_sequence_desktop_input():
+    from src.agents.core.persona import _build_behavior_guide
+
+    guide = _build_behavior_guide()
+    assert "Batch independent reads in one tool-call turn" in guide
+    assert "sequence dependent calls and desktop input" in guide

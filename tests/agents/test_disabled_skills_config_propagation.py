@@ -478,6 +478,8 @@ async def test_agent_node_schedules_recommendations_with_final_output(
         inner_graph,
         inner_config,
         response_language=None,
+        *,
+        current_message=None,
     ):
         calls.append((presenter, user_input, output_text, inner_graph, inner_config))
 

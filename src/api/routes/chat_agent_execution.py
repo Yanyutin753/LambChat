@@ -35,6 +35,7 @@ async def _execute_agent_stream(
     hitl_resume: dict | None = None,
     interrupted_resume: bool = False,
     base_url: str = "",
+    cache_scope: str | None = None,
 ):
     """执行 Agent 并流式输出事件（供 TaskManager 调用）"""
     from src.infra.task.manager import TaskInterruptedError
@@ -87,6 +88,7 @@ async def _execute_agent_stream(
                 interrupted_resume=interrupted_resume,
                 base_url=base_url,
                 allow_search_handoff=allow_search_handoff,
+                cache_scope=cache_scope,
             )
             async with aclosing(source):
                 async for event in source:

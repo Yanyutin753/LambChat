@@ -689,12 +689,12 @@ async def test_execute_agent_hides_injected_timestamp_from_display(
         "session_id": "session_1",
         "trace_id": "trace_1",
     }
-    assert submitted["message"].startswith("[User message sent at: ")
-    assert " +08:00 Asia/Shanghai] Summarize the latest AI news" in submitted["message"]
+    assert submitted["message"].startswith("Summarize the latest AI news\n")
+    assert " +08:00 Asia/Shanghai" in submitted["message"]
     assert submitted["display_message"] == "Summarize the latest AI news"
     assert submitted["recommendation_input"] == "Summarize the latest AI news"
-    assert "[User message sent at:" not in submitted["display_message"]
-    assert "[User message sent at:" not in submitted["recommendation_input"]
+    assert "run start =" not in submitted["display_message"]
+    assert "run start =" not in submitted["recommendation_input"]
     assert submitted["write_user_message_immediately"] is True
     assert submitted["session_metadata"] == {
         "source": "scheduled_task",
@@ -1063,10 +1063,7 @@ async def test_execute_agent_anchors_timestamp_to_run_start(
     await ScheduledTaskRunner()._execute_agent(
         task, run_id="run_1", session_id="session_1", now=anchored
     )
-    assert "Do not guess" in submitted["message"]
-    assert submitted["message"].startswith(
-        "[User message sent at: 2026-08-22 09:02:03 +08:00 Asia/Shanghai] "
-    )
+    assert "run start = 2026-08-22 09:02:03 +08:00 Asia/Shanghai" in submitted["message"]
 
 
 @pytest.mark.asyncio
