@@ -1,8 +1,4 @@
-"""
-Team Agent 节点 - 团队路由，角色分派
-
-基于 Search Agent 的无沙箱模式扩展，增加团队解析和多角色子代理。
-"""
+"""Team Agent graph nodes for routing and role delegation."""
 
 import asyncio
 import inspect
@@ -151,14 +147,7 @@ async def resolve_runtime_team(
 
 
 async def team_router_node(state: Dict[str, Any], config: RunnableConfig) -> Dict[str, Any]:
-    """
-    Team Router 主节点 - 团队路由，角色分派
-
-    特点：
-    - 解析团队配置，按角色构建子代理
-    - 使用 SectionPromptMiddleware 为每个角色注入角色、技能、记忆和运行时提示
-    - 无团队时回退到单代理模式
-    """
+    """Route through role subagents, or use one agent when no team is configured."""
     start_time = time.time()
 
     presenter = get_presenter(config)
