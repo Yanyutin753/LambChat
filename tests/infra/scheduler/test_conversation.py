@@ -444,7 +444,7 @@ def test_each_conversation_wakeup_injects_fresh_real_time():
         second = build_request(task, session, "r2")
     assert "2026-10-17 01:46:41 +08:00 Asia/Shanghai" in first.message
     assert "2026-10-17 01:47:41 +08:00 Asia/Shanghai" in second.message
-    assert "Do not guess" in second.message
+    assert "run start = 2026-10-17 01:47:41" in second.message
 
 
 async def test_missing_model_conversation_admission_is_finished_and_paused(monkeypatch):

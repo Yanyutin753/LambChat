@@ -7,7 +7,7 @@ MongoDB Store 实现
 数据模型:
   collection: "store"
   {
-    "_id":           {"namespace": [...], "key": "..."},   # 复合主键
+    "namespace_identity": {"parts": [...]},                # 完整路径用于唯一索引
     "namespace":     ["assistant:123", "memories"],         # 命名空间
     "key":           "memory_001",                          # 键
     "value":         {...},                                  # 值 (dict)
@@ -37,6 +37,7 @@ from langgraph.store.base import (
     SearchItem,
     SearchOp,
 )
+from pymongo.errors import OperationFailure
 
 if TYPE_CHECKING:
     from pymongo import AsyncMongoClient
@@ -250,28 +251,28 @@ class MongoDBStore(BaseStore):
         """使用 pymongo 同步客户端创建索引（线程安全，一次性操作）。"""
         sync_col = get_mongo_sync_client()[self._db_name][self._collection_name]
 
-        # Older releases created a unique index on ``key`` alone.  That makes
-        # otherwise valid files with the same name in different namespaces
-        # collide and causes repeated writes to fail with DuplicateKeyError.
-        # The store identity is the pair (namespace, key), so remove only the
-        # obsolete exact key-only unique index before ensuring the correct one.
-        for index_name, index_info in sync_col.index_information().items():
-            if (
-                index_name != "_id_"
-                and index_info.get("unique") is True
-                and index_info.get("key") == [("key", 1)]
-            ):
-                sync_col.drop_index(index_name)
-                logger.warning(
-                    "Dropped legacy MongoDB store unique index %s; store identity is (namespace, key)",
-                    index_name,
-                )
-
-        sync_col.create_index(
-            [("namespace", 1), ("key", 1)],
-            unique=True,
-            name="store_ns_key_idx",
+        indexes = sync_col.index_information()
+        identity_index = "store_namespace_identity_key_idx"
+        # An array index enforces uniqueness on each component. Index its
+        # containing document as one BSON value. Subsequent setup uses this
+        # index to find any legacy writes made during a rolling upgrade.
+        sync_col.update_many(
+            {"namespace_identity": None},
+            [{"$set": {"namespace_identity": {"parts": "$namespace"}}}],
         )
+        sync_col.create_index(
+            [("namespace_identity", 1), ("key", 1)], unique=True, name=identity_index
+        )
+        for name, info in indexes.items():
+            if info.get("unique") and info.get("key") in (
+                [("key", 1)],
+                [("namespace", 1), ("key", 1)],
+            ):
+                try:
+                    sync_col.drop_index(name)
+                except OperationFailure as exc:
+                    if exc.code != 27:  # Another worker already dropped the index.
+                        raise
         sync_col.create_index(
             [("namespace", 1)],
             name="store_namespace_idx",
@@ -311,7 +312,10 @@ class MongoDBStore(BaseStore):
                         filter_,
                         {
                             "$set": {"value": op.value, "updated_at": now},
-                            "$setOnInsert": {"created_at": now},
+                            "$setOnInsert": {
+                                "created_at": now,
+                                "namespace_identity": {"parts": ns},
+                            },
                         },
                         upsert=True,
                     )
@@ -412,7 +416,7 @@ class MongoDBStore(BaseStore):
                 filter_,
                 {
                     "$set": {"value": op.value, "updated_at": now},
-                    "$setOnInsert": {"created_at": now},
+                    "$setOnInsert": {"created_at": now, "namespace_identity": {"parts": ns}},
                 },
                 upsert=True,
             )

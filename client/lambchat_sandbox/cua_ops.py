@@ -124,13 +124,17 @@ def _require_ax() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _foreground_hint(backend: Any) -> int | None:
+    # Desktop-wide discovery is optional metadata and can stall on unrelated apps.
+    try:
+        return backend.frontmost_pid(timeout_ms=250)
+    except Exception:  # noqa: BLE001 - keep the app list or tree if focus is unknown
+        return None
+
+
 def _op_apps(payload: dict) -> dict:  # noqa: ARG001
     backend = _backend()
-    front_pid = None
-    try:
-        front_pid = backend.frontmost_pid()
-    except Exception:  # noqa: BLE001 - 前台探测失败不阻塞清单
-        pass
+    front_pid = _foreground_hint(backend)
     rows = []
     for app in backend.list_apps():
         rows.append(
@@ -407,42 +411,19 @@ def _op_state(payload: dict) -> dict:
     }
     if subtree:
         result["subtree"] = True
-    try:
-        foreground_pid = backend.frontmost_pid()
-        if isinstance(foreground_pid, int) and foreground_pid > 0 and foreground_pid != pid:
-            result["foreground_pid"] = foreground_pid
-    except Exception:  # noqa: BLE001 - Preserve the tree if foreground discovery is unavailable.
-        pass
+    foreground_pid = _foreground_hint(backend)
+    if isinstance(foreground_pid, int) and foreground_pid > 0 and foreground_pid != pid:
+        result["foreground_pid"] = foreground_pid
     if payload.get("include_screenshot"):
         try:
-            _require_foreground(pid)
-            try:
-                _, active_window = backend.pick_window(pid, None)
-            except Exception as exc:  # noqa: BLE001 - Preserve the tree when focus is unknown.
-                raise CuaOpError("foreground_required", "active window unavailable") from exc
-            if (
-                active_window.get("focused") is not True
-                or resolved_window_id is None
-                or active_window.get("window_id") != resolved_window_id
-                or active_window.get("bounds") != window_info.get("bounds")
-            ):
-                raise CuaOpError("foreground_required", "target window is not the active window")
+            _require_capture_window(pid, window_info)
             capture_bounds = window_info.get("bounds")
             if subtree:
                 element_bounds = rows[0].get("bounds") if rows else None
                 capture_bounds = _intersect_bounds(capture_bounds, element_bounds)
             screenshot = _capture(capture_bounds, window_info)
             # Discard pixels if focus or geometry changed during capture.
-            _require_foreground(pid)
-            _, after_capture = backend.pick_window(pid, None)
-            if (
-                after_capture.get("focused") is not True
-                or after_capture.get("window_id") != resolved_window_id
-                or after_capture.get("bounds") != window_info.get("bounds")
-            ):
-                raise CuaOpError(
-                    "foreground_required", "Window changed during capture; observe again"
-                )
+            _require_capture_window(pid, window_info)
             if subtree:
                 screenshot["bounds"] = capture_bounds
             result["screenshot"] = screenshot
@@ -568,12 +549,28 @@ def _require_foreground(pid: int) -> None:
         )
 
 
-def _require_observed_window_foreground(pid: int, window_id: int | None) -> None:
+def _require_capture_window(pid: int, observed_window: dict) -> None:
+    _require_foreground(pid)
+    try:
+        _, active_window = _backend().pick_window(pid, None)
+    except Exception as exc:  # noqa: BLE001 - Preserve the tree when focus is unknown.
+        raise CuaOpError("foreground_required", "active window unavailable") from exc
+    if (
+        active_window.get("focused") is not True
+        or observed_window.get("window_id") is None
+        or active_window.get("window_id") != observed_window.get("window_id")
+        or active_window.get("bounds") != observed_window.get("bounds")
+    ):
+        raise CuaOpError("foreground_required", "target window is not the active window")
+
+
+def _require_observed_window_foreground(pid: int, window_id: int | None) -> dict:
     _require_foreground(pid)
     observed = _get_observation(pid, window_id)
     _, window = _backend().pick_window(pid, observed.window.get("window_id"))
     if not window.get("focused"):
         raise CuaOpError("foreground_required", "observed window is not active")
+    return window
 
 
 def _element_center(element: Any) -> tuple[float, float]:
@@ -789,10 +786,7 @@ def _op_key(payload: dict) -> dict:
         keys.append(_KEY_MAP.get(token, token))
     if not keys and not modifier_keys:
         raise CuaOpError("invalid_arguments", "no key in chord")
-    _require_foreground(pid)
-
-    _, window = backend.pick_window(pid, payload.get("window_id"))
-    _require_observed_window_foreground(pid, payload.get("window_id"))
+    window = _require_observed_window_foreground(pid, payload.get("window_id"))
     delivery = {}
     try:
         for _ in range(repeat):
@@ -1013,8 +1007,7 @@ def handle_cua_op(op: str, payload: dict) -> dict:
                 screenshot = observed.screenshot
                 if not screenshot or not screenshot.get("width") or not screenshot.get("height"):
                     raise CuaOpError("stale_state", "snapshot has no screenshot")
-                _require_observed_window_foreground(pid, payload.get("window_id"))
-                _, current = _backend().pick_window(pid, observed.window.get("window_id"))
+                current = _require_observed_window_foreground(pid, payload.get("window_id"))
                 if current.get("bounds") != observed.window.get("bounds"):
                     raise CuaOpError("stale_state", "window moved or resized; observe again")
                 target = payload.get("target") or {}

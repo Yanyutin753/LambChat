@@ -343,6 +343,7 @@ async def _create_pg_checkpointer() -> BaseCheckpointSaver[Any] | None:
             supported_delta_protocol = version("langgraph-checkpoint-postgres") in {
                 "3.1.2",
                 "3.2.0",
+                "3.2.1",
             }
         except PackageNotFoundError:
             supported_delta_protocol = False

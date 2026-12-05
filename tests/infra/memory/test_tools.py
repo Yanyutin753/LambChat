@@ -669,7 +669,7 @@ def test_memory_tool_descriptions_within_dedup_budget():
     description = memory_retain.description
 
     # 预算：retain 描述（不含 args）瘦身到 900 字符以内
-    assert len(description) <= 900
+    assert len(description) <= 550
     # 记什么/不记什么归 guide（类型表 + Remember/Skip），retain 不再重复展开
     assert "Prefer storing high-signal facts" not in description
     assert "vague buckets" not in description
@@ -683,7 +683,7 @@ def test_memory_recall_description_within_dedup_budget():
     description = memory_recall.description
 
     # 预算：recall 描述瘦身到 900 字符以内（保留全部既有契约标记）
-    assert len(description) <= 900
+    assert len(description) <= 660
     for marker in (
         "bounded hint may be injected",
         "instead of trusting the injected hint",

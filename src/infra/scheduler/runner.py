@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import collections.abc
+import hashlib
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -134,6 +136,16 @@ async def _agent_options_with_default_model(
     return options
 
 
+def _standalone_cache_scope(session_id: str, run_id: str | None, user_id: str) -> str | None:
+    # Only the standalone executor uses this convention; the checkpoint keeps its full run ID.
+    if not run_id or not user_id:
+        return None
+    match = re.fullmatch(rf"sch_(.+)_{re.escape(run_id[:8])}(?:_retry[0-9]+)?", session_id)
+    if not match:
+        return None
+    return hashlib.sha256(f"schedule\0{user_id}\0{match[1]}".encode()).hexdigest()
+
+
 async def execute_standalone_schedule(session_id, agent_id, message, user_id, **kwargs):
     """Recheck account and model authority after local or distributed queueing."""
     from src.api.routes.chat_agent_execution import _execute_agent_stream
@@ -157,6 +169,9 @@ async def execute_standalone_schedule(session_id, agent_id, message, user_id, **
         "team_id",
     ):
         kwargs[field] = getattr(request, field)
+    kwargs["cache_scope"] = _standalone_cache_scope(
+        session_id, getattr(kwargs.get("presenter"), "run_id", None), user_id
+    )
     async for event in _execute_agent_stream(session_id, agent_id, message, user_id, **kwargs):
         yield event
 

@@ -447,3 +447,13 @@ def test_request_payload_uses_the_same_cache_entrypoint(enabled) -> None:
         **bound.kwargs,
     )
     assert len(_payload_cache_controls(payload)) == (4 if enabled else 0)
+
+
+def test_long_multiblock_answer_keeps_prior_request_cache_entry_reachable():
+    model = _bind([_tool("lookup", "Look up a record.")]).bound
+    request = [SystemMessage(content="Policy"), HumanMessage(content="Review the records.")]
+    reply = AIMessage(content=[{"type": "text", "text": f"Result {i}"} for i in range(24)])
+    previous = model._get_request_payload(request)
+    current = model._get_request_payload([*request, reply, HumanMessage(content="Compare them.")])
+    assert len(current["messages"][1]["content"]) == 24
+    assert current["messages"][0] == previous["messages"][0]

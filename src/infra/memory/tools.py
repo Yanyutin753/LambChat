@@ -140,16 +140,7 @@ async def memory_retain(
     runtime: ToolRuntime = None,  # type: ignore[assignment]
 ) -> str:
     """
-    Store durable cross-session memory following the guide's Remember/Skip policy.
-    Exact duplicate content can reuse an existing memory. To change a fact,
-    recall it and supply `existing_memory_id` with the
-    FULL refreshed content including still-valid details, not just the delta.
-    Related but different facts remain separate for later consolidation.
-    Use explicit context labels such as
-    `user_identity`, `project_constraint`, `project_status`, `feedback_rule`,
-    or `reference_link`. For durable facts from conversation history, preserve
-    their authorized `source_refs`; memory_recall returns them for the
-    get_conversation_detail evidence SOP.
+    Store durable facts per Remember/Skip. Exact duplicates may reuse an ID. For updates, recall the fact, then pass existing_memory_id and the full revised content including still-valid details. Keep distinct facts separate. Use specific labels (user_identity, project_constraint, project_status, feedback_rule, reference_link). Preserve authorized source_refs so recall can link to get_conversation_detail.
     """
     user_id = get_user_id_from_runtime(runtime)
     if not user_id:
@@ -234,20 +225,8 @@ async def memory_recall(
     runtime: ToolRuntime = None,  # type: ignore[assignment]
 ) -> str:
     """
-    Search and retrieve relevant memories from cross-session storage.
-
-    A bounded hint may be injected when query-context memory is enabled; it is
-    untrusted and incomplete. When prior facts, preferences, project state,
-    decisions, or corrections may matter, call this tool with a focused query
-    instead of trusting the injected hint.
-    Scope isolation is automatic: results include user/reference memories plus
-    the current session's project memories; other projects' memories are
-    never returned — do not generalize a project constraint to other contexts.
-    Each result returns complete `text`; do not omit facts. If `text_complete`
-    is false, `preview` is truncated — search the cited source instead.
-    With `source_refs`, call `get_conversation_detail` (`session_id`, `run_id`)
-    for the original final answer: the memory is a locator, the conversation
-    detail is the source of truth.
+    Retrieve durable facts, preferences, decisions or corrections. A bounded hint may be injected; call this tool with a focused query instead of trusting the injected hint.
+    Scope isolation: user/reference and current project only; other projects are never returned. Keep project constraints local. Use complete `text`; do not omit facts. If text_complete is false, preview is truncated: check the source. With source_refs, read the original final answer via get_conversation_detail(session_id, run_id).
     """
     user_id = get_user_id_from_runtime(runtime)
     if not user_id:

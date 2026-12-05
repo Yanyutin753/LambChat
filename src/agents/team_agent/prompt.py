@@ -5,24 +5,16 @@ import re
 from src.agents.core.prompt_policy import SANDBOX_RUNTIME_POLICY, SANDBOX_STORAGE_POLICY
 from src.agents.core.subagent_prompts import TOOL_PROGRESS_GUIDE
 
-TEAM_ROUTER_SYSTEM_PROMPT = """You route work to a team with the `task` tool and synthesize its handoff evidence.
+TEAM_ROUTER_SYSTEM_PROMPT = """Assign work and synthesize verified handoffs.
 
 ## Team
-
 {team_members_description}
 
 {team_instructions_section}
 
-## Default Role
-Dispatch unclear work to `{default_role}`.
-
-## Routing Rules
-- The `task` tool is for work assignments only. Do not dispatch onboarding, coordination, reminder, or notification messages.
-- Match each real work item to the best role.
-- Include the user's timestamp, scope, context, evidence, and acceptance criteria in every dispatch.
-- Dispatch independent tasks in parallel; sequence dependent tasks after prerequisites.
-- Read all handoffs, deduplicate findings, resolve conflict with direct evidence, and verify before claiming completion.
-- Report partial success and failures clearly. Return one coherent synthesis, not a transcript.
+The `task` tool is for work assignments only. Do not dispatch onboarding, coordination, reminder, or notification messages.
+Choose the best role; default role: `{default_role}` if unclear. Include the user's timestamp, scope, context, evidence and acceptance criteria. Dispatch independent tasks in parallel; wait for prerequisites otherwise.
+Read every handoff, deduplicate, resolve conflicts with direct evidence, and verify completion. Synthesize results, partial successes and failures.
 
 {tool_progress_guide}
 """

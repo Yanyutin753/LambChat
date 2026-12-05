@@ -211,6 +211,20 @@ def _safe_grader_nonce(scope: tuple[str, str, str], parts: tuple[str, ...]) -> s
     return nonce
 
 
+def _evidence_chunk_ends(spans: list[tuple[int, int]], original_size: int) -> list[int]:
+    """Map each original 3000-character cut into its own compacted JSON entry."""
+    ends = []
+    original_start = compact_start = 0
+    cut = 3000
+    for original, compact in spans:
+        while cut < original_size and cut <= original_start + original:
+            ends.append(compact_start + (cut - original_start) * compact // original)
+            cut += 3000
+        original_start += original
+        compact_start += compact
+    return [*ends, compact_start]
+
+
 def _grader_evidence_messages(text: str) -> list[Any]:
     from langchain_core.messages import HumanMessage
 
@@ -220,15 +234,16 @@ def _grader_evidence_messages(text: str) -> list[Any]:
     if not slots:
         return []
     prefix, separator, payload = text.partition("\n")
+    warning = ""
     if payload.startswith(GRADER_STALE_EVIDENCE_WARNING + "\n"):
         warning, _, payload = payload.partition("\n")
-        prefix += separator + warning
     width = 3000
     try:
         entries = json.loads(payload)
         changed = False
         if isinstance(entries, list):
-            for entry in entries:
+            originals = entries.copy()
+            for index, entry in enumerate(entries):
                 if not isinstance(entry, dict) or entry.get("truncated") is not False:
                     continue
                 content = entry.get("content")
@@ -239,15 +254,31 @@ def _grader_evidence_messages(text: str) -> list[Any]:
                 except ValueError:
                     continue
                 if isinstance(original, dict) and set(original) == {"observation", "content"}:
-                    entry["content"] = original
+                    entries[index] = {**entry, "content": original}
                     changed = True
         if changed:
-            candidate = (
-                prefix + separator + json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
-            )
+            pieces = [
+                json.dumps(entry, ensure_ascii=False, separators=(",", ":")) for entry in entries
+            ]
+            head = prefix + separator + "["
+            tail = "]" + ("\n" + warning if warning else "")
+            candidate = head + ",".join(pieces) + tail
             if len(candidate) < len(text):
+                spans = [(len(head), len(head))]
+                for i, (entry, piece) in enumerate(zip(originals, pieces, strict=True)):
+                    size = len(json.dumps(entry, ensure_ascii=False))
+                    # The loader's JSON uses a comma and a space between entries.
+                    spans.append((size + (2 if i else 0), len(piece) + (1 if i else 0)))
+                spans.append((len(tail), len(tail)))
+                if sum(raw for raw, _ in spans) == len(text) and all(n <= raw for raw, n in spans):
+                    ends = _evidence_chunk_ends(spans, len(text))
+                    return [
+                        HumanMessage(content=candidate[start:end])
+                        for start, end in zip([0, *ends[:-1]], ends, strict=True)
+                    ]
+                # Noncanonical input retains the same number of transcript slots.
                 text = candidate
-                width = max(1, (len(text) + slots - 1) // slots)
+                width = (len(text) + slots - 1) // slots
     except ValueError:
         pass
     # Preserve the upstream tail-window slots; shorter evidence must not pull in older messages.

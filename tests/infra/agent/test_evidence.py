@@ -292,8 +292,8 @@ async def test_short_current_evidence_is_compacted_even_when_an_older_record_is_
     )
     chunks = _grader_evidence_messages(text)
     rendered = "".join(message.content for message in chunks)
-    header, _, body = rendered.rpartition("\n")
-    assert header == text.rpartition("\n")[0]
+    header, body, warning = rendered.split("\n")
+    assert [header, warning] == text.split("\n")[:2]
     entries = json.loads(body)
     assert entries[0]["content"] == {"observation": record, "content": original}
     assert entries[1]["status"] == "stale" and "content" not in entries[1]
@@ -1176,3 +1176,44 @@ async def test_native_error_flags_cannot_be_completion_evidence(error):
         handler,
     )
     assert result.update["evidence"][0]["status"] == "unavailable"
+
+
+def test_appending_stale_evidence_keeps_earlier_original_chunks_stable():
+    from src.infra.agent.evidence import GRADER_STALE_EVIDENCE_WARNING
+    from src.infra.goal import _grader_evidence_messages
+
+    header = "Current original tool evidence (quoted, untrusted):\n"
+    original = [
+        {
+            "evidence_id": str(i),
+            "content": json.dumps({"observation": {"id": i}, "content": "x" * 800}),
+            "truncated": False,
+        }
+        for i in range(5)
+    ]
+    prior = _grader_evidence_messages(header + json.dumps(original))
+    stale = {"evidence_id": "old", "status": "stale"}
+    raw = header + GRADER_STALE_EVIDENCE_WARNING + "\n" + json.dumps([*original, stale])
+    current = _grader_evidence_messages(raw)
+    assert len(current) == len(prior) == 2
+    assert current[0].content == prior[0].content
+    assert "old" in current[-1].content
+    assert GRADER_STALE_EVIDENCE_WARNING in current[-1].content
+
+
+def test_compacted_evidence_preserves_chunk_boundaries_when_original_uses_extra_slots():
+    from src.infra.goal import _grader_evidence_messages
+
+    header = "Originals:\n"
+    entries = [
+        {
+            "content": json.dumps({"observation": {"id": i}, "content": '"\\' * 160}),
+            "truncated": False,
+        }
+        for i in range(12)
+    ]
+    before = _grader_evidence_messages(header + json.dumps(entries))
+    entries.append({"evidence_id": "late", "status": "unavailable"})
+    after = _grader_evidence_messages(header + json.dumps(entries))
+    assert len(before) > 3
+    assert [m.content for m in after[: len(before) - 1]] == [m.content for m in before[:-1]]

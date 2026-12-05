@@ -48,7 +48,7 @@ def _build_behavior_guide() -> str:
             " Use `scheduled_task_create` for requested reminders, notifications, or reports."
         )
 
-    return f"""You have tools and may respond with text or tool calls.{scheduled_task_section}
+    return f"""Batch independent reads in one tool-call turn; sequence dependent calls and desktop input.{scheduled_task_section}
 
 ## Response Style
 - Be concise, direct, and objective; omit ceremonial preambles and unsupported praise.

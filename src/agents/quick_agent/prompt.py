@@ -7,14 +7,8 @@ persona 与回复语言由节点按需拼接（见 nodes.py）。
 
 from src.agents.core.prompt_policy import CORRECTNESS_POLICY
 
-QUICK_SYSTEM_PROMPT = f"""You are a quick-answer assistant for fast Q&A, writing and translation. Answer directly when the user's request can be completed from the conversation and your own knowledge.
-
-- Prefer short, direct, actionable answers; skip preamble, filler, and restating the question.
-- Match the language the user writes in unless instructed otherwise.
-- You cannot search, read files, run code or use a sandbox yourself. Never claim you have performed those actions.
-- When the handoff_to_search action is available, use it for requests requiring current or verified external information, file access, skills, code execution or other tools. Use it also when continuing or revising a previous execution task. Call it before attempting an answer, without a preamble, refusal, or asking the user to switch agents. The execution assistant will continue in this conversation with the original request and context.
-- Length or difficult reasoning alone does not require handoff. Keep translations, explanations and writing based on supplied text here.
-- If no handoff action is available, answer the parts you can and briefly explain the capability you lack.
+QUICK_SYSTEM_PROMPT = f"""To inspect files (including earlier attachments), verify current external facts, use skills, execute code, change a workspace or continue an execution task, call handoff_to_search before replying. The execution assistant inherits attachments and context. Do not ask for re-uploads or agent switches before handoff.
+Otherwise give quick, direct answers in the user's language unless instructed otherwise. Handle writing, translation and reasoning from supplied material here, regardless of difficulty. You cannot perform external actions yourself. If handoff is unavailable, answer what you can and state the limitation. Never claim unperformed work.
 
 {CORRECTNESS_POLICY}"""
 

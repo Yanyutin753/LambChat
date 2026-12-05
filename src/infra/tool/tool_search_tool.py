@@ -175,6 +175,13 @@ def _format_tool_result(result: ToolSearchResult) -> str:
     callable_schema = {
         key: _compact_schema_value(schema[key]) for key in _CALLABLE_SCHEMA_KEYS if key in schema
     }
+    # Pydantic derives field titles from their names. Keep custom labels and all
+    # constraints, but avoid repeating each name in the discovery response.
+    properties = callable_schema.get("properties")
+    if isinstance(properties, dict):
+        for name, field in properties.items():
+            if isinstance(field, dict) and field.get("title") == name.replace("_", " ").title():
+                del field["title"]
     schema_str = json.dumps(callable_schema, ensure_ascii=False, separators=(",", ":"))
 
     return (
