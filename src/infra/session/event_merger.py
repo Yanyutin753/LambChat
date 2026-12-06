@@ -406,6 +406,41 @@ class EventMerger:
         if not traces:
             return 0, 0, 0, 0
 
+        # Process persisted histories one at a time; a batch of decoded receipt trees
+        # can exceed a pod's memory even when each Mongo document fits comfortably.
+        from src.infra.session.stored_history_merge import merge_stored_trace
+
+        if hasattr(self.trace_storage, "iter_trace_event_batches"):
+            totals = [0, 0, 0, 0]
+            legacy = []
+            for trace in traces:
+                if not settings.SESSION_EVENT_CHUNK_STORAGE_ENABLED and not (
+                    (trace.get("metadata") or {}).get("event_storage") == "chunked"
+                    or await self.trace_storage._has_event_chunks(trace["trace_id"])
+                ):
+                    legacy.append(trace)
+                    continue
+                try:
+                    stats = await merge_stored_trace(
+                        self.trace_storage, trace, _MERGE_STRATEGY_GROUPED
+                    )
+                    for i, count in enumerate(stats):
+                        totals[i] += count
+                except Exception:
+                    totals[3] += 1
+                    logger.exception("Failed to compact stored trace %s", trace.get("trace_id"))
+            if legacy:
+                stats = await self._merge_legacy_trace_batch(
+                    collection, legacy, concurrency=concurrency
+                )
+                for i, count in enumerate(stats):
+                    totals[i] += count
+            return totals[0], totals[1], totals[2], totals[3]
+        return await self._merge_legacy_trace_batch(collection, traces, concurrency=concurrency)
+
+    async def _merge_legacy_trace_batch(
+        self, collection: Any, traces: list[dict[str, Any]], *, concurrency: int
+    ) -> tuple[int, int, int, int]:
         # 并发合并事件（纯 CPU，不涉及 IO），但只创建固定数量 worker。
         # 避免 backlog 较大时为整批 trace 一次性创建大量 coroutine。
         results = await self._process_trace_merges_bounded(
