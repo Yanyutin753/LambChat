@@ -23,6 +23,7 @@ frontend/src/hooks/useAgent/eventProcessor.ts）。
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 # 写入端随流更新的易变字段（各条增量各不相同），不属于块身份；
@@ -203,7 +204,7 @@ def _apply_merge_markers(target: dict[str, Any], delta_event: dict[str, Any]) ->
 
 
 def compact_history_events(
-    events: list[dict[str, Any]], *, mark_merges: bool = False
+    events: Iterable[dict[str, Any]], *, mark_merges: bool = False
 ) -> list[dict[str, Any]]:
     """无损压缩历史事件：thinking / tool:args:chunk 按块标识归并，
     message:chunk 保持相邻合并（易变流式元数据不参与身份判定）。

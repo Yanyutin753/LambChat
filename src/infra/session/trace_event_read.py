@@ -6,6 +6,7 @@ Split out of ``trace_event_chunks`` to keep that module within the
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from src.infra.logging import get_logger
@@ -87,73 +88,50 @@ class TraceEventReadCompatMixin:
             return not allowed_types or event.get("event_type") in allowed_types
 
         events: List[Dict[str, Any]] = []
-        if await self._has_event_chunks(trace_id):
-            first_chunk = None
-            first_chunk_cursor = (
-                self.chunks_collection.find(
-                    {"trace_id": trace_id},
-                    {"_id": 0, "start_seq": 1, "events.seq": 1},
-                )
-                .sort("chunk_index", 1)
-                .limit(1)
+        async for batch in self.iter_trace_event_batches(trace_id):
+            for event in batch:
+                if _accepts(event):
+                    events.append(event)
+                    if max_events is not None and len(events) >= max_events:
+                        return events
+        return events
+
+    async def iter_trace_event_batches(
+        self, trace_id: str, *, batch_size: int | None = None
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """Yield the legacy prefix, then normalized chunks in persisted sequence order."""
+        cursor = self.chunks_collection.find(
+            {"trace_id": trace_id}, {"_id": 0, "start_seq": 1, "events": 1, "chunk_index": 1}
+        ).sort("chunk_index", 1)
+        if batch_size is not None:
+            cursor = cursor.batch_size(batch_size)
+        first = True
+        async for chunk in cursor:
+            ordered = sorted(
+                enumerate(chunk.get("events") or []),
+                key=lambda item: trace_storage_helpers._event_seq(item[1], item[0]),
             )
-            async for chunk in first_chunk_cursor:
-                first_chunk = chunk
-                break
-            first_chunk_start_seq = 1
-            if first_chunk:
-                first_chunk_start_seq = int(
-                    first_chunk.get("start_seq")
+            if first:
+                first = False
+                start = int(
+                    chunk.get("start_seq")
                     or min(
-                        (
-                            trace_storage_helpers._event_seq(event, index + 1)
-                            for index, event in enumerate(first_chunk.get("events", []) or [])
-                        ),
-                        default=1,
+                        (trace_storage_helpers._event_seq(e, i + 1) for i, e in ordered), default=1
                     )
                 )
-            if first_chunk_start_seq > 1:
-                trace_doc = await self.collection.find_one(
-                    {"trace_id": trace_id},
-                    {"_id": 0, "events": 1},
-                )
-                for index, event in enumerate((trace_doc or {}).get("events", []) or [], start=1):
-                    if trace_storage_helpers._event_seq(event, index) >= first_chunk_start_seq:
-                        continue
-                    if not _accepts(event):
-                        continue
-                    events.append(event)
-                    if max_events is not None and len(events) >= max_events:
-                        return events
-
-            cursor = self.chunks_collection.find(
-                {"trace_id": trace_id},
-                {"_id": 0, "events": 1, "chunk_index": 1},
-            ).sort("chunk_index", 1)
-            async for chunk in cursor:
-                chunk_events = sorted(
-                    enumerate(chunk.get("events", []) or []),
-                    key=lambda item: trace_storage_helpers._event_seq(item[1], item[0]),
-                )
-                for _index, event in chunk_events:
-                    if not _accepts(event):
-                        continue
-                    events.append(event)
-                    if max_events is not None and len(events) >= max_events:
-                        return events
-            return events
-
-        trace_doc = await self.collection.find_one(
-            {"trace_id": trace_id},
-            {"_id": 0, "events": 1},
-        )
-        for event in (trace_doc or {}).get("events", []) or []:
-            if not _accepts(event):
-                continue
-            events.append(event)
-            if max_events is not None and len(events) >= max_events:
-                break
-        return events
+                if start > 1:
+                    legacy = await self.collection.find_one(
+                        {"trace_id": trace_id}, {"_id": 0, "events": 1}
+                    )
+                    yield [
+                        e
+                        for i, e in enumerate((legacy or {}).get("events") or [], 1)
+                        if trace_storage_helpers._event_seq(e, i) < start
+                    ]
+            yield [e for _, e in ordered]
+        if first:
+            legacy = await self.collection.find_one({"trace_id": trace_id}, {"_id": 0, "events": 1})
+            yield (legacy or {}).get("events") or []
 
     async def read_trace_events_batch_compat(
         self,
