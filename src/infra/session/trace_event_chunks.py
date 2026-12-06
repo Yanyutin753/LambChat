@@ -2,6 +2,7 @@
 
 import hashlib
 import uuid
+from collections.abc import Iterable
 from copy import deepcopy
 from datetime import timedelta
 from typing import Any, Dict, List, Optional
@@ -12,6 +13,7 @@ from pymongo import ReturnDocument
 from src.infra.async_utils import run_long_blocking_io
 from src.infra.logging import get_logger
 from src.infra.session import trace_storage as trace_storage_helpers
+from src.infra.session.merge_spool import StagedMerge, run_spool_io
 from src.infra.session.trace_byte_chunks import BYTE_CHUNK_LAYOUT, byte_chunks
 from src.infra.session.trace_chunk_rollback import TraceChunkRollbackMixin
 from src.infra.utils.datetime import ensure_utc, utc_now
@@ -64,20 +66,42 @@ async def _release_claimed_marker(collection: Any, trace_id: str, operation_id: 
 
 
 def _replacement_digest(
-    events: List[Dict[str, Any]],
+    events: Iterable[Dict[str, Any]],
     *,
     mark_storage_chunked: bool,
     remove_legacy_events: bool,
     parent_updates: Optional[Dict[str, Any]],
 ) -> str:
-    payload = {
-        "events": events,
-        "mark_storage_chunked": mark_storage_chunked,
-        "remove_legacy_events": remove_legacy_events,
-        "parent_updates": parent_updates or {},
+    # Match the historical sorted Extended JSON byte-for-byte for recovery markers.
+    digest = hashlib.sha256(b'{"events": [')
+    for index, event in enumerate(events):
+        if index:
+            digest.update(b", ")
+        digest.update(json_util.dumps(event, sort_keys=True).encode())
+    tail = json_util.dumps(
+        dict(
+            mark_storage_chunked=mark_storage_chunked,
+            parent_updates=parent_updates or {},
+            remove_legacy_events=remove_legacy_events,
+        ),
+        sort_keys=True,
+    )
+    digest.update(b"], " + tail[1:].encode())
+    return digest.hexdigest()
+
+
+def _replacement_marker_fields(
+    digest: str, update_fields: dict[str, Any], remove_legacy: bool
+) -> dict[str, Any]:
+    return {
+        "phase": "staging",
+        "digest": digest,
+        "chunk_count": update_fields["chunk_count"],
+        "remove_legacy_events": remove_legacy,
+        "final_update_fields": [
+            {"path": path, "value": value} for path, value in update_fields.items()
+        ],
     }
-    serialized = json_util.dumps(payload, sort_keys=True).encode("utf-8")
-    return hashlib.sha256(serialized).hexdigest()
 
 
 class TraceEventChunkMixin(TraceChunkRollbackMixin):
@@ -95,13 +119,14 @@ class TraceEventChunkMixin(TraceChunkRollbackMixin):
         *,
         kind: str,
         marker_fields: Optional[Dict[str, Any]] = None,
+        expected_status: str | None = None,
     ) -> tuple[str, Dict[str, Any]] | None:
         """Version and fence a parent before any child chunk can be mutated."""
         trace_id = str(trace_doc.get("trace_id") or "")
         if not trace_id:
             return None
         expected_updated_at = trace_doc.get("updated_at")
-        if expected_updated_at is None:
+        if expected_updated_at is None and expected_status is None:
             current = await self.collection.find_one(
                 {"trace_id": trace_id},
                 {
@@ -142,6 +167,8 @@ class TraceEventChunkMixin(TraceChunkRollbackMixin):
             "trace_id": trace_id,
             ATTACHMENT_CHUNK_WRITE_FIELD: {"$exists": False},
         }
+        if expected_status is not None:
+            query["status"] = expected_status
         query[TRACE_EVENT_REVISION_FIELD] = (
             expected_revision if raw_revision is not None else {"$exists": False}
         )
@@ -214,6 +241,7 @@ class TraceEventChunkMixin(TraceChunkRollbackMixin):
         marker: Dict[str, Any],
         *,
         staging_docs: Optional[List[Dict[str, Any]]] = None,
+        prepared_chunks: StagedMerge | None = None,
     ) -> bool:
         trace_id = str(trace_doc.get("trace_id") or "")
         operation_id = marker.get("id")
@@ -232,14 +260,22 @@ class TraceEventChunkMixin(TraceChunkRollbackMixin):
 
         phase = marker.get("phase")
         if phase == "staging":
-            if staging_docs is None or len(staging_docs) != expected_chunk_count:
+            if prepared_chunks is not None:
+                if prepared_chunks.count != expected_chunk_count:
+                    return False
+                documents = prepared_chunks.documents(staging_trace_id, operation_id)
+            elif staging_docs is not None and len(staging_docs) == expected_chunk_count:
+                documents = iter(staging_docs)
+            else:
                 return False
-            for document in staging_docs:
+            for _ in range(expected_chunk_count):
+                document = (
+                    await run_spool_io(next, documents)
+                    if prepared_chunks is not None
+                    else next(documents)
+                )
                 await self.chunks_collection.replace_one(
-                    {
-                        "trace_id": staging_trace_id,
-                        "chunk_index": document["chunk_index"],
-                    },
+                    {"trace_id": staging_trace_id, "chunk_index": document["chunk_index"]},
                     document,
                     upsert=True,
                 )
@@ -543,15 +579,9 @@ class TraceEventChunkMixin(TraceChunkRollbackMixin):
             claim = await self._claim_chunk_write(
                 claim_trace_doc,
                 kind="replace",
-                marker_fields={
-                    "phase": "staging",
-                    "digest": replacement_digest,
-                    "chunk_count": update_fields["chunk_count"],
-                    "remove_legacy_events": remove_legacy_events,
-                    "final_update_fields": [
-                        {"path": path, "value": value} for path, value in update_fields.items()
-                    ],
-                },
+                marker_fields=_replacement_marker_fields(
+                    replacement_digest, update_fields, remove_legacy_events
+                ),
             )
             if claim is None:
                 return False
