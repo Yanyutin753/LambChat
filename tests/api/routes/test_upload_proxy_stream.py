@@ -139,3 +139,33 @@ async def test_proxy_stream_without_record_serves_octet_stream(
     assert (
         resp.media_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local", [False, True], ids=["object-storage", "local"])
+async def test_generated_file_leaves_download_name_to_preview(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, local: bool
+) -> None:
+    basename = "a" * 64 + "-1e86d1bc52f2.sv"
+    key = f"revealed_files/owner/{basename}"
+    storage = _FakeS3Storage()
+    if local:
+        path = tmp_path / basename
+        path.write_bytes(b"module test; endmodule")
+        storage = SimpleNamespace(is_local=True, get_file_path=lambda _: path)
+    monkeypatch.setattr(upload, "get_or_init_storage", _async_of(storage))
+    monkeypatch.setattr(
+        upload,
+        "_file_record_storage",
+        _FakeRecordStorage({"name": basename, "hash": "generated:" + key}),
+    )
+
+    response = await upload.get_file_proxy(
+        key,
+        _fake_request(),
+        proxy=True,
+        current_user=SimpleNamespace(sub="owner-a", permissions=["file:read"]),
+    )
+
+    assert response.status_code == 200
+    assert "filename" not in response.headers.get("content-disposition", "")
