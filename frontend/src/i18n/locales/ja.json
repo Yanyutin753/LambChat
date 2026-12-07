@@ -3956,6 +3956,7 @@
     "KEENABLE_API_KEY": "Keenable API キー（任意。keenable を選択すればキーなしでも利用可能）",
     "SEARXNG_API_KEY": "SearXNG API キー（認証なしインスタンスは空欄）",
     "SEARXNG_BASE_URL": "SearXNG インスタンス URL（例: https://searx.example）",
+    "SPECSTREAM_API_KEYS": "SpecStream API キー。カンマ区切りでローテーション（specstream を選択した場合のみ使用）",
     "SESSION_TITLE_API_BASE": "互換性のために残された従来設定です。タイトル生成のprovider、APIベース、キーは選択したモデル設定から取得されます。",
     "SESSION_TITLE_API_KEY": "互換性のために残された従来設定です。タイトル生成のprovider、APIベース、キーは選択したモデル設定から取得されます。",
     "SESSION_TITLE_MODEL": "セッションタイトル生成用のモデル設定。空の場合はデフォルトモデルを使用します。従来のモデル値も引き続きサポートされます。",

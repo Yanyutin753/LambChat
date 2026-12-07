@@ -3956,6 +3956,7 @@
     "KEENABLE_API_KEY": "Keenable API key (optional; WEB_SEARCH_PROVIDER=keenable works without a key)",
     "SEARXNG_API_KEY": "SearXNG API key (leave empty if the instance has no auth)",
     "SEARXNG_BASE_URL": "SearXNG instance URL (e.g. https://searx.example)",
+    "SPECSTREAM_API_KEYS": "SpecStream API keys, comma-separated for rotation (used only when WEB_SEARCH_PROVIDER=specstream)",
     "SESSION_TITLE_API_BASE": "Legacy setting kept for compatibility. Title generation provider, API base, and key now come from the selected model configuration.",
     "SESSION_TITLE_API_KEY": "Legacy setting kept for compatibility. Title generation provider, API base, and key now come from the selected model configuration.",
     "SESSION_TITLE_MODEL": "Model configuration for session title generation. Leave empty to use the default model. Legacy model values are still supported.",
