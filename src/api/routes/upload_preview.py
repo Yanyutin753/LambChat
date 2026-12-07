@@ -13,6 +13,13 @@ from src.kernel.errors import AppError, ErrorCode
 async def get_file_response_metadata(key: str, records: Any) -> tuple[str | None, str]:
     record = await records.find_by_key(key)
     filename_for_disposition = record["name"] if record else None
+    # Generated records store the object key basename, which overrides the preview's download name.
+    if (
+        record
+        and record.get("hash") == "generated:" + key
+        and filename_for_disposition == key.rsplit("/", 1)[-1]
+    ):
+        filename_for_disposition = None
     content_type = record["mime_type"] if record and record.get("mime_type") else None
 
     if not content_type:
