@@ -1,4 +1,4 @@
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { type Components, type Options } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
@@ -34,6 +34,7 @@ import { buildChatThumbUrl } from "../../../utils/chatThumbs";
 import { useSessionImageGallery } from "./sessionImageGallery";
 import { ImageWithSkeleton } from "./ImageWithSkeleton";
 import { normalizeMarkdownCodeFences } from "./markdownCodeFences";
+import { normalizeMathMarkdown, withholdIncompleteMath } from "./markdownMath";
 import { CopyButton } from "../../common/CopyButton";
 import { Button } from "../../common/ui/Button";
 import { SkillChip } from "../SkillChip";
@@ -352,6 +353,13 @@ function TableBlock({ children }: { children: React.ReactNode }) {
   );
 }
 
+// KaTeX errors follow the theme instead of a fixed red that dims in dark mode;
+// CJK in math is common and would warn on every render otherwise.
+const katexPlugin: NonNullable<Options["rehypePlugins"]>[number] = [
+  rehypeKatex,
+  { errorColor: "var(--theme-error)", strict: false },
+];
+
 // Stable node components preserve interactive state while Markdown grows.
 const markdownComponents: Components = {
   span: function InlineReference({ node, children, ...props }) {
@@ -666,14 +674,18 @@ export const MarkdownContent = memo(function MarkdownContent({
           rehypePlugins={
             userMessageReferences
               ? [
-                  rehypeKatex,
+                  katexPlugin,
                   [rehypeUserMessageReferences, userMessageReferences],
                 ]
-              : [rehypeKatex]
+              : [katexPlugin]
           }
           components={markdownComponents}
         >
-          {normalizeMarkdownCodeFences(content)}
+          {normalizeMathMarkdown(
+            normalizeMarkdownCodeFences(
+              isStreaming ? withholdIncompleteMath(content) : content,
+            ),
+          )}
         </ReactMarkdown>
 
         {/* Image preview lightbox */}

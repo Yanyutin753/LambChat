@@ -53,6 +53,30 @@ export const cjkGfmRemarkPlugins = [
 ] satisfies NonNullable<Options["remarkPlugins"]>;
 
 const DOLLAR = 36;
+// Chinese prose has no spaces between words, so a price would otherwise pair
+// with the opening dollar of the next formula.
+const CJK_PROSE =
+  /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u;
+// `$5、` is a price before punctuation, not a formula that opens with a number.
+const PRICE_WITH_PUNCTUATION = /^\d[\d,.]*[\u3000-\u303f\uff00-\uffef]/u;
+
+/**
+ * Whether a single-dollar pair is a formula. Shared with the Markdown math
+ * preprocessor so it only protects what the parser really renders as math.
+ *
+ * @param bodyAndClosing Text from after the opening `$` through the closing `$`.
+ * @param nextCode Character code right after the closing `$`, or `null` at EOF.
+ */
+export function acceptsSingleDollarMath(
+  bodyAndClosing: string,
+  nextCode: number | null,
+): boolean {
+  // Pandoc single-dollar delimiters exclude surrounding whitespace and closing before a digit.
+  if (nextCode !== null && nextCode >= 48 && nextCode <= 57) return false;
+  if (/^\s|\s\$$/.test(bodyAndClosing)) return false;
+  if (PRICE_WITH_PUNCTUATION.test(bodyAndClosing)) return false;
+  return !CJK_PROSE.test(bodyAndClosing) || bodyAndClosing.includes("\\");
+}
 
 export const remarkMathWithCurrency: Plugin<[], Root> = function () {
   remarkMath.call(this);
@@ -69,15 +93,13 @@ export const remarkMathWithCurrency: Plugin<[], Root> = function () {
         const opening = this.events[openingIndex][1];
         if (opening.end.offset - opening.start.offset !== 1) return ok(code);
 
-        // Pandoc single-dollar delimiters exclude surrounding whitespace and closing before a digit.
-        if (code !== null && code >= 48 && code <= 57) return nok(code);
-        const bodyAndClosing = this.sliceSerialize({
-          start: opening.end,
-          end: this.now(),
-        });
-        if (/^\s|\s\$$/.test(bodyAndClosing)) {
+        if (
+          !acceptsSingleDollarMath(
+            this.sliceSerialize({ start: opening.end, end: this.now() }),
+            code,
+          )
+        )
           return nok(code);
-        }
         return ok(code);
       },
       nok,
