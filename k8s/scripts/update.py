@@ -14,7 +14,7 @@ import signal
 import socket
 import subprocess
 import urllib.request
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 
 from publish_assets import publish_assets
@@ -336,30 +336,6 @@ def deploy(namespace, apis, worker, service, image):
     changed = []
 
     def apply(name, patch, generation):
-        current = kubectl(namespace, "get", "deployment", name, "-o", "json")
-        guard = nullcontext()
-        if name == worker and any(
-            op["path"].startswith("/spec/template/")
-            and _value(current, op["path"]) != op.get("value", _MISSING)
-            for op in patch
-        ):
-            pods = _owned_pods(
-                current,
-                kubectl(namespace, "get", "pods", "-o", "json")["items"],
-                kubectl(namespace, "get", "replicasets", "-o", "json")["items"],
-            )
-            retiring = [
-                pod["metadata"]["name"]
-                for pod in pods
-                if not pod["metadata"].get("deletionTimestamp")
-            ]
-            guard = protect_worker_change(
-                lambda *args, **kw: kubectl(namespace, *args, **kw), current, retiring
-            )
-        with guard:
-            return apply_patch(name, patch, generation)
-
-    def apply_patch(name, patch, generation):
         fence = {"op": "test", "path": "/metadata/generation", "value": generation}
         kubectl(
             namespace,

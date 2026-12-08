@@ -34,7 +34,7 @@ KUBECTL='k3s kubectl' python3 k8s/scripts/update.py main-YYYYMMDD-HHMMSS
   OpenResty 继续访问 NodePort，不能绕过 Service 直接绑定某一分片。
 - worker 默认 `lambchat-worker`，镜像必须包含 `/tmp/lambchat-worker.ready`
   的 PID 与更新时间约定，以及停止取新任务后最多 240 秒的排空逻辑。
-  计划发布先启动临时 worker 接收新请求，再通知旧 worker 停止领取任务。旧 worker 确认在途领取及任务均已结束后才开始替换。等待超过 10 分钟会中止替换并恢复原 worker 接单。临时 worker 完成自己的任务后退出。首次接入需先将支持交接信号的镜像部署到现有 worker。
+  版本发布和回滚直接滚动替换 worker（maxSurge=1、maxUnavailable=0）。新副本就绪后旧副本停止接单，超出退出宽限期的可恢复任务通过检查点接手。脚本仍核对副本就绪、旧 Pod 退出及 Service 健康。
 - 发布机必须能够非交互执行 kubectl；发布锁固定为
   `/data/lambchat-k8s/deployment.lock`，所有发布入口共用。不得删除锁文件、后台排队或并行运行旧发布脚本。
 - assets 缓存是宿主目录 `/data/lambchat-k8s/static-assets`，容器只读挂载到
