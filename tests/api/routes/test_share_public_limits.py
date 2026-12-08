@@ -232,7 +232,15 @@ async def test_get_shared_content_returns_all_events_when_limit_is_omitted(
 
     response = await share_route.get_shared_content("share-1", user=None)
 
-    assert dual_writer.calls == [{"session_id": "session-1", "completed_only": True}]
+    assert dual_writer.calls == [
+        {
+            "session_id": "session-1",
+            "completed_only": True,
+            "trace_limit": share_route.SHARE_DEFAULT_TRACE_LIMIT,
+            "before_trace_started_at": None,
+            "before_trace_id": None,
+        }
+    ]
     assert len(response.events) == 3
     assert response.events_limited is False
     assert response.events_limit is None
@@ -282,6 +290,9 @@ async def test_get_shared_content_caps_full_share_events_with_probe_limit(
             "session_id": "session-1",
             "completed_only": True,
             "max_events": 3,
+            "trace_limit": share_route.SHARE_DEFAULT_TRACE_LIMIT,
+            "before_trace_started_at": None,
+            "before_trace_id": None,
         }
     ]
     # 整轮预算：run 内事件完整返回，路由不二次切片
@@ -371,3 +382,49 @@ async def test_public_history_page_preserves_partial_scope_and_returns_cursor(mo
     assert kwargs["before_trace_id"] == "trace-newer"
     assert response.has_more_traces
     assert response.trace_window["oldest_trace_id"] == "trace-older"
+
+
+@pytest.mark.asyncio
+async def test_public_share_bounds_default_trace_limit_to_prevent_unbounded_oom(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    writer = _FakeDualWriter()
+    started = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    writer.read_session_events_snapshot = AsyncMock(
+        return_value=SimpleNamespace(
+            events=[{"event_type": "user:message", "data": {"content": "hi"}}],
+            events_truncated=False,
+            has_more_traces=True,
+            oldest_trace_started_at=started,
+            oldest_trace_id="trace-50th",
+        )
+    )
+    monkeypatch.setattr(share_route, "ShareStorage", _FakeShareStorage)
+    monkeypatch.setattr(share_route, "SessionManager", _FakeSessionManager)
+    monkeypatch.setattr(share_route, "get_dual_writer", lambda: writer)
+    monkeypatch.setattr(share_route, "UserStorage", _FakeUserStorage)
+    monkeypatch.setattr(share_route, "get_agent_class", _raise_unknown_agent)
+
+    response = await share_route.get_shared_content("share-1", user=None)
+
+    kwargs = writer.read_session_events_snapshot.await_args.kwargs
+    assert kwargs["trace_limit"] == share_route.SHARE_DEFAULT_TRACE_LIMIT
+    assert response.has_more_traces is True
+    assert response.trace_window == {
+        "oldest_trace_started_at": started.isoformat(),
+        "oldest_trace_id": "trace-50th",
+    }
+
+
+def test_public_share_trace_limit_route_validation_upper_bound() -> None:
+    for path in ("/public/{share_id}", "/public/{share_id}/sessions/{session_id}"):
+        route = next(r for r in share_route.router.routes if r.path == path)
+        param = next(p for p in route.dependant.query_params if p.name == "trace_limit")
+        constraints = {
+            type(item).__name__: getattr(item, "ge", getattr(item, "le", None))
+            for item in param.field_info.metadata
+        }
+        assert constraints["Ge"] == 1
+        assert constraints["Le"] == share_route.SHARE_MAX_TRACE_LIMIT

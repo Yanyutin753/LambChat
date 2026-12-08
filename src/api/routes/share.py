@@ -52,6 +52,10 @@ logger = get_logger(__name__)
 SHARE_PARTIAL_RUN_IDS_LIMIT = 100
 SHARE_PROJECT_SESSIONS_LIMIT = 50
 SHARE_PROJECT_MANIFEST_DEFAULT = 50
+# 公开分享端点未传 trace_limit 时默认按最近 50 轮分页返回，防止超长会话（数百轮/GB 级 chunks）
+# 被未带分页参数的单次公开请求拉爆 API Pod 内存触发 OOMKilled。
+SHARE_DEFAULT_TRACE_LIMIT = 50
+SHARE_MAX_TRACE_LIMIT = 50
 
 
 def _check_permission(user: TokenPayload, permission: str) -> bool:
@@ -280,11 +284,17 @@ async def _build_session_content(
     read_events_kwargs: dict[str, Any] = {"completed_only": True}
     if event_limit is not None:
         read_events_kwargs["max_events"] = event_limit + 1
-    if trace_limit is not None:
-        started_at, trace_id = parse_trace_window_cursor(before_trace_started_at, before_trace_id)
-        read_events_kwargs.update(
-            trace_limit=trace_limit, before_trace_started_at=started_at, before_trace_id=trace_id
-        )
+    effective_trace_limit = (
+        min(trace_limit, SHARE_MAX_TRACE_LIMIT)
+        if trace_limit is not None
+        else SHARE_DEFAULT_TRACE_LIMIT
+    )
+    started_at, trace_id = parse_trace_window_cursor(before_trace_started_at, before_trace_id)
+    read_events_kwargs.update(
+        trace_limit=effective_trace_limit,
+        before_trace_started_at=started_at,
+        before_trace_id=trace_id,
+    )
     if partial_run_ids:
         read_events_kwargs["run_ids"] = partial_run_ids
     snapshot = await dual_writer.read_session_events_snapshot(session.id, **read_events_kwargs)
@@ -308,6 +318,10 @@ async def _build_session_content(
     session_info["model_name"] = await _shared_model_name(session_info["model"])
     await _attach_shared_team_metadata(session_info, session, share)
 
+    has_more_traces = bool(getattr(snapshot, "has_more_traces", False))
+    oldest_trace_started_at = getattr(snapshot, "oldest_trace_started_at", None)
+    oldest_trace_id = getattr(snapshot, "oldest_trace_id", None)
+
     return SharedContentResponse(
         session=session_info,
         events=events,
@@ -320,16 +334,13 @@ async def _build_session_content(
         ),
         events_limited=events_limited,
         events_limit=event_limit,
-        has_more_traces=trace_limit is not None and snapshot.has_more_traces,
+        has_more_traces=has_more_traces,
         trace_window=(
             {
-                "oldest_trace_started_at": to_iso(snapshot.oldest_trace_started_at),
-                "oldest_trace_id": snapshot.oldest_trace_id,
+                "oldest_trace_started_at": to_iso(oldest_trace_started_at),
+                "oldest_trace_id": oldest_trace_id,
             }
-            if trace_limit is not None
-            and snapshot.has_more_traces
-            and snapshot.oldest_trace_started_at
-            and snapshot.oldest_trace_id
+            if has_more_traces and oldest_trace_started_at and oldest_trace_id
             else None
         ),
     )
@@ -664,7 +675,7 @@ async def get_shared_content(
     ] = SHARE_PROJECT_MANIFEST_DEFAULT,
     event_limit: Annotated[int | None, Query(ge=1)] = None,
     user: Optional[TokenPayload] = Depends(get_current_user_optional),
-    trace_limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    trace_limit: Annotated[int | None, Query(ge=1, le=SHARE_MAX_TRACE_LIMIT)] = None,
     before_trace_started_at: str | None = None,
     before_trace_id: str | None = None,
 ):
@@ -708,7 +719,7 @@ async def get_shared_session_in_project(
     session_id: str,
     event_limit: Annotated[int | None, Query(ge=1)] = None,
     user: Optional[TokenPayload] = Depends(get_current_user_optional),
-    trace_limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    trace_limit: Annotated[int | None, Query(ge=1, le=SHARE_MAX_TRACE_LIMIT)] = None,
     before_trace_started_at: str | None = None,
     before_trace_id: str | None = None,
 ):

@@ -139,6 +139,12 @@ def get_startup_index_initializers() -> list[tuple[str, Callable[[], Awaitable[N
         await PATStorage().ensure_indexes()
         logger.info("PATStorage indexes initialized")
 
+    async def _init_share_storage() -> None:
+        from src.infra.share.storage import ShareStorage
+
+        await ShareStorage().ensure_indexes()
+        logger.info("ShareStorage indexes initialized")
+
     async def _init_assistant_storage() -> None:
         from src.infra.assistant.discussions import DiscussionStore
         from src.infra.assistant.store import AssistantStore
@@ -175,4 +181,5 @@ def get_startup_index_initializers() -> list[tuple[str, Callable[[], Awaitable[N
         ("pricing_storage", _init_pricing_storage),
         ("bookmark_storage", _init_bookmark_storage),
         ("pat_storage", _init_pat_storage),
+        ("share_storage", _init_share_storage),
     ]
