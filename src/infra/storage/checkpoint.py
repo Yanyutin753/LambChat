@@ -30,6 +30,7 @@ from langgraph.checkpoint.base import (
     CheckpointTuple,
     empty_checkpoint,
 )
+from langgraph.checkpoint.serde.types import _DeltaSnapshot
 
 from src.infra.async_utils import run_long_blocking_io
 from src.infra.logging import get_logger
@@ -519,6 +520,8 @@ def _extract_checkpoint_messages(checkpoint_tuple: CheckpointTuple) -> list[obje
     checkpoint = getattr(checkpoint_tuple, "checkpoint", {}) or {}
     channel_values = checkpoint.get("channel_values", {}) if isinstance(checkpoint, dict) else {}
     messages = channel_values.get("messages", [])
+    if isinstance(messages, _DeltaSnapshot):
+        messages = messages.value
     return messages if isinstance(messages, list) else []
 
 
@@ -526,7 +529,10 @@ def _matches_fork_boundary(
     checkpoint_tuple: CheckpointTuple, *, turn_index: int, target_type: str
 ) -> bool:
     messages = _extract_checkpoint_messages(checkpoint_tuple)
-    human_count = sum(1 for message in messages if _is_human_message(message))
+    values = checkpoint_tuple.checkpoint.get("channel_values", {})
+    human_count = values.get("_archived_human_count", 0) + sum(
+        _is_human_message(m) for m in messages
+    )
     if human_count != turn_index or not messages:
         return False
 

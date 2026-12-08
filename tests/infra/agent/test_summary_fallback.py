@@ -215,6 +215,11 @@ def test_summary_build_nested_failure_restores_outer_configuration(monkeypatch):
 
     from src.infra.agent.middleware import summary_fallback
 
+    def check_order(summary):
+        compact, *rest = graph._apply_custom_middleware([summary, ordinary])
+        assert isinstance(compact, summary_fallback.CompactHistoryMiddleware)
+        assert rest == [ordinary, summary]
+
     def factory(model, backend, **kwargs):
         return SimpleNamespace(settings=[])
 
@@ -233,11 +238,11 @@ def test_summary_build_nested_failure_restores_outer_configuration(monkeypatch):
             with summarization_fallback_patch("inner", {"level": "high"}):
                 inner = graph.create_summarization_middleware("model", object())
                 assert inner.settings == [("inner", {"level": "high"})]
-                assert graph._apply_custom_middleware([inner, ordinary]) == [ordinary, inner]
+                check_order(inner)
                 raise ValueError("compile failed")
         after = graph.create_summarization_middleware("model", object())
         assert after.settings == [("outer", {"level": "low"})]
-        assert graph._apply_custom_middleware([outer, ordinary]) == [ordinary, outer]
+        check_order(outer)
     assert graph.create_summarization_middleware is factory
     assert graph._apply_custom_middleware is original_merge
 
