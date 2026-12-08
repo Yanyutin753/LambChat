@@ -471,3 +471,48 @@ async def test_delta_stream_closes_before_returning_connection_on_decode_error(m
     with pytest.raises(ValueError, match="corrupt blob"):
         await saver.aget_delta_channel_history(config=config(), channels=["messages"])
     assert closed
+
+
+async def test_large_delta_seed_decodes_the_original_buffer_without_copying_the_wrapper(
+    monkeypatch,
+):
+    from langchain_core.messages import HumanMessage
+
+    db = DeltaDatabase()
+    expected = _DeltaSnapshot([HumanMessage(content="x" * 70000, id="original")])
+    db.add_checkpoint("parent", None, {"messages": "v1"})
+    db.add_blob("messages", "v1", expected)
+    db.add_checkpoint("target", "parent")
+    saver = await application_saver(monkeypatch, db)
+    original_blob = db.blobs["thread", "", "messages", "v1"][1]
+    assert original_blob[0] == 0xC9  # MessagePack ext32
+    buffers = []
+    decode = saver.serde.loads_typed
+
+    def observe(value):
+        buffers.append(value[1])
+        return decode(value)
+
+    monkeypatch.setattr(saver.serde, "loads_typed", observe)
+    result = await saver.aget_delta_channel_history(config=config(), channels=["messages"])
+    assert result["messages"]["seed"] == expected
+    assert len(buffers) == 1 and isinstance(buffers[0], memoryview)
+    assert buffers[0].obj is original_blob
+
+
+async def test_large_delta_seed_respects_custom_extension_hook():
+    from src.infra.storage.checkpoint_postgres import BatchedDeltaPostgresSaver
+
+    serde = JsonPlusSerializer(__unpack_ext_hook__=lambda code, data: ("custom", code))
+    saver = BatchedDeltaPostgresSaver(object(), serde=serde)
+    kind, blob = serde.dumps_typed(_DeltaSnapshot(["x" * 70000]))
+    assert saver._load_delta_seed(kind, blob) == serde.loads_typed((kind, blob)) == ("custom", 7)
+
+
+async def test_large_delta_seed_rejects_truncated_payload():
+    from src.infra.storage.checkpoint_postgres import BatchedDeltaPostgresSaver
+
+    saver = BatchedDeltaPostgresSaver(object())
+    kind, blob = saver.serde.dumps_typed(_DeltaSnapshot(["x" * 70000]))
+    with pytest.raises(ValueError):
+        saver._load_delta_seed(kind, blob[:-1])

@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from contextlib import aclosing
-from typing import Any
+from typing import Any, cast
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
@@ -16,6 +16,8 @@ from langgraph.checkpoint.postgres.base import (
     _DELTA_PAGE_SIZE,
     _build_delta_stage2_sql,
 )
+from langgraph.checkpoint.serde.jsonplus import EXT_DELTA_SNAPSHOT, JsonPlusSerializer
+from langgraph.checkpoint.serde.types import _DeltaSnapshot
 
 _SEED_MEMBERSHIP_SQL = """
 SELECT channel, version FROM checkpoint_blobs
@@ -26,6 +28,23 @@ WHERE thread_id = %s AND checkpoint_ns = %s AND type <> 'empty'
 
 class BatchedDeltaPostgresSaver(AsyncPostgresSaver):
     """Keep upstream reconstruction; probe each page's distinct seed keys once."""
+
+    def _load_delta_seed(self, kind: str, blob: bytes) -> Any:
+        # JsonPlus unpacks the outer extension to a new bytes object before decoding
+        # its contents. For an ext32 snapshot that temporarily duplicates the entire history.
+        if (
+            kind == "msgpack"
+            and type(self.serde) is JsonPlusSerializer
+            and not self.serde._custom_unpack_ext_hook
+            and len(blob) >= 6
+            and blob[0] == 0xC9
+            and blob[5] == EXT_DELTA_SNAPSHOT
+            and int.from_bytes(blob[1:5], "big") == len(blob) - 6
+        ):
+            payload = memoryview(blob)[6:]
+            # JsonPlus delegates msgpack to ormsgpack, which accepts a buffer view.
+            return _DeltaSnapshot(self.serde.loads_typed((kind, cast(bytes, payload))))
+        return self.serde.loads_typed((kind, blob))
 
     async def aget_delta_channel_history(
         self, *, config: RunnableConfig, channels: Sequence[str]
@@ -154,7 +173,7 @@ class BatchedDeltaPostgresSaver(AsyncPostgresSaver):
                         (order, (row["task_id"], ch, value))
                     )
                 elif row["type"] != "empty":
-                    histories[ch]["seed"] = self.serde.loads_typed((row["type"], row["blob"]))
+                    histories[ch]["seed"] = self._load_delta_seed(row["type"], row["blob"])
                 del row
         for ch, chain in chains.items():
             for cid in reversed(chain):
