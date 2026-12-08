@@ -143,7 +143,7 @@ class BatchedDeltaPostgresSaver(AsyncPostgresSaver):
         writes: dict[tuple[str, str], list[tuple[tuple[str, str, int], PendingWrite]]] = {}
         async with (
             self._cursor() as cur,
-            aclosing(cur.stream(stage2_sql, params, binary=True)) as rows,
+            aclosing(cur.stream(stage2_sql, params, binary=True)) as rows,  # type: ignore[type-var]  # psycopg returns an async generator
         ):
             async for row in rows:
                 ch = row["channel"]
