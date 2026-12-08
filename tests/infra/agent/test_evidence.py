@@ -1217,3 +1217,122 @@ def test_compacted_evidence_preserves_chunk_boundaries_when_original_uses_extra_
     after = _grader_evidence_messages(header + json.dumps(entries))
     assert len(before) > 3
     assert [m.content for m in after[: len(before) - 1]] == [m.content for m in before[:-1]]
+
+
+def test_merge_evidence_caps_history_and_preserves_active_observations():
+    from src.infra.agent.evidence import MAX_EVIDENCE_RECORDS, merge_evidence
+
+    stale_records = [
+        {"evidence_id": f"stale-{i}", "status": "stale", "scope_version": "v"} for i in range(150)
+    ]
+    active_records = [
+        {"evidence_id": f"active-{i}", "status": "observed", "scope_version": "v"} for i in range(5)
+    ]
+    merged = merge_evidence(stale_records, active_records)
+    assert len(merged) == MAX_EVIDENCE_RECORDS
+    ids = [item["evidence_id"] for item in merged]
+    for i in range(5):
+        assert f"active-{i}" in ids
+    assert "stale-0" not in ids
+    assert "stale-149" in ids
+    assert ids[-5:] == [f"active-{i}" for i in range(5)]
+
+
+async def test_evidence_middleware_emits_delta_only_and_skips_noop_checkpoint_writes():
+    from langchain_core.messages import HumanMessage
+
+    from src.infra.agent.evidence import evidence_index
+    from src.infra.agent.middleware.evidence import EvidenceClock
+
+    clock = EvidenceClock()
+
+    async def writer(record, content):
+        return f"/evidence/{record['evidence_id']}.json"
+
+    middleware = EvidenceMiddleware(
+        session_id="s", run_id="r", scope_version="v", writer=writer, clock=clock
+    )
+    stale_history = [
+        {
+            "evidence_id": f"old-{i}",
+            "status": "stale",
+            "scope_version": "v",
+            "source_ref": f"/evidence/old-{i}.json",
+            "evidence_clock_token": "prev-token",
+            "evidence_clock_generation": 0,
+        }
+        for i in range(15)
+    ]
+
+    before_update = middleware.before_agent({"evidence": list(stale_history)}, SimpleNamespace())
+    assert "evidence" not in before_update
+
+    expected_content = (
+        "System-recorded evidence snapshot. The latest snapshot supersedes earlier indexes.\n\n"
+        "Internal evidence metadata; this does not start a user or Goal turn. "
+        "Only the original turn_context determines continuation.turn.\n\n"
+        + evidence_index(stale_history, "v")
+    )
+    existing_snapshot = HumanMessage(
+        content=expected_content,
+        name="evidence_context",
+        additional_kwargs={"lambchat_evidence_snapshot": True},
+    )
+    model_update = await middleware.abefore_model(
+        {"evidence": list(stale_history), "messages": [existing_snapshot]}, SimpleNamespace()
+    )
+    assert model_update == {}
+
+    async def read_handler(req):
+        return ToolMessage(content="fresh", tool_call_id=req.tool_call["id"])
+
+    read_result = await middleware.awrap_tool_call(
+        SimpleNamespace(
+            tool_call={"name": "web_fetch", "id": "call-1", "args": {}},
+            state={"evidence": list(stale_history)},
+        ),
+        read_handler,
+    )
+    assert len(read_result.update["evidence"]) == 1
+    assert read_result.update["evidence"][0]["tool_call_id"] == "call-1"
+
+    active_record = read_result.update["evidence"][0]
+    mut_result = await middleware.awrap_tool_call(
+        SimpleNamespace(
+            tool_call={"name": "edit_file", "id": "call-2", "args": {}},
+            state={"evidence": [*stale_history, active_record]},
+        ),
+        read_handler,
+    )
+    mut_ids = {item["evidence_id"] for item in mut_result.update["evidence"]}
+    assert active_record["evidence_id"] in mut_ids
+    assert len(mut_result.update["evidence"]) == 2
+    staled = next(
+        item
+        for item in mut_result.update["evidence"]
+        if item["evidence_id"] == active_record["evidence_id"]
+    )
+    assert staled["status"] == "stale"
+
+
+async def test_evidence_middleware_compacts_preexisting_oversized_evidence_state():
+    from src.infra.agent.evidence import MAX_EVIDENCE_RECORDS, merge_evidence
+    from src.infra.agent.middleware.evidence import EvidenceClock
+
+    clock = EvidenceClock()
+    middleware = EvidenceMiddleware(session_id="s", run_id="r", scope_version="v", clock=clock)
+    bloated = [
+        {"evidence_id": f"old-{i}", "status": "stale", "scope_version": "v"}
+        for i in range(MAX_EVIDENCE_RECORDS + 50)
+    ]
+
+    before_update = middleware.before_agent({"evidence": list(bloated)}, SimpleNamespace())
+    assert "evidence" in before_update
+    assert len(merge_evidence(bloated, before_update["evidence"])) == MAX_EVIDENCE_RECORDS
+
+    model_update = await middleware.abefore_model(
+        {"evidence": list(bloated), "messages": []}, SimpleNamespace()
+    )
+    assert model_update is not None
+    assert "evidence" in model_update
+    assert len(merge_evidence(bloated, model_update["evidence"])) == MAX_EVIDENCE_RECORDS
