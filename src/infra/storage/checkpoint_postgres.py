@@ -1,16 +1,23 @@
 """Batched delta reads for the explicitly supported PostgreSQL saver releases."""
 
 from collections.abc import Mapping, Sequence
+from contextlib import aclosing
 from typing import Any, cast
 
 from langchain_core.runnables import RunnableConfig
-from langgraph.checkpoint.base import DeltaChannelHistory, get_checkpoint_id
+from langgraph.checkpoint.base import (
+    DeltaChannelHistory,
+    PendingWrite,
+    get_checkpoint_id,
+    writes_sort_key,
+)
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.postgres.base import (
     _DELTA_PAGE_SIZE,
     _build_delta_stage2_sql,
-    _DeltaStage2Row,
 )
+from langgraph.checkpoint.serde.jsonplus import EXT_DELTA_SNAPSHOT, JsonPlusSerializer
+from langgraph.checkpoint.serde.types import _DeltaSnapshot
 
 _SEED_MEMBERSHIP_SQL = """
 SELECT channel, version FROM checkpoint_blobs
@@ -21,6 +28,23 @@ WHERE thread_id = %s AND checkpoint_ns = %s AND type <> 'empty'
 
 class BatchedDeltaPostgresSaver(AsyncPostgresSaver):
     """Keep upstream reconstruction; probe each page's distinct seed keys once."""
+
+    def _load_delta_seed(self, kind: str, blob: bytes) -> Any:
+        # JsonPlus unpacks the outer extension to a new bytes object before decoding
+        # its contents. For an ext32 snapshot that temporarily duplicates the entire history.
+        if (
+            kind == "msgpack"
+            and type(self.serde) is JsonPlusSerializer
+            and not self.serde._custom_unpack_ext_hook
+            and len(blob) >= 6
+            and blob[0] == 0xC9
+            and blob[5] == EXT_DELTA_SNAPSHOT
+            and int.from_bytes(blob[1:5], "big") == len(blob) - 6
+        ):
+            payload = memoryview(blob)[6:]
+            # JsonPlus delegates msgpack to ormsgpack, which accepts a buffer view.
+            return _DeltaSnapshot(self.serde.loads_typed((kind, cast(bytes, payload))))
+        return self.serde.loads_typed((kind, blob))
 
     async def aget_delta_channel_history(
         self, *, config: RunnableConfig, channels: Sequence[str]
@@ -121,20 +145,38 @@ class BatchedDeltaPostgresSaver(AsyncPostgresSaver):
             channels_with_chain=channels_with_chain,
             channels_with_seed=channels_with_seed,
         )
-        rows = []
-        if stage2_sql:
-            params = []
-            for channel in channels_with_chain:
-                params.extend([thread_id, checkpoint_ns, channel, chains[channel]])
-            for channel in channels_with_seed:
-                params.extend([thread_id, checkpoint_ns, channel, seed_versions[channel]])
-            async with self._cursor() as cur:
-                await cur.execute(stage2_sql, params)
-                rows = await cur.fetchall()
-        return self._build_delta_channels_writes_history(
-            channels=channels,
-            chain_by_ch=chains,
-            seed_ver_by_ch=seed_versions,
-            seed_inline_by_ch=seed_inline,
-            stage2_rows=cast("list[_DeltaStage2Row]", rows),
-        )
+        histories: dict[str, DeltaChannelHistory] = {ch: {"writes": []} for ch in channels}
+        for ch, value in seed_inline.items():
+            histories[ch]["seed"] = value
+        if not stage2_sql:
+            return histories
+
+        params = []
+        for ch in channels_with_chain:
+            params.extend([thread_id, checkpoint_ns, ch, chains[ch]])
+        for ch in channels_with_seed:
+            params.extend([thread_id, checkpoint_ns, ch, seed_versions[ch]])
+
+        # A single history can contain multiple full replacements. Release each wire blob
+        # before requesting the next row, while retaining LangGraph's ordered writes.
+        writes: dict[tuple[str, str], list[tuple[tuple[str, str, int], PendingWrite]]] = {}
+        async with (
+            self._cursor() as cur,
+            aclosing(cur.stream(stage2_sql, params, binary=True)) as rows,  # type: ignore[type-var]  # psycopg returns an async generator
+        ):
+            async for row in rows:
+                ch = row["channel"]
+                if row["_kind"] == "w":
+                    order = writes_sort_key(row["task_path"], row["task_id"], row["idx"])
+                    value = self.serde.loads_typed((row["type"], row["blob"]))
+                    writes.setdefault((ch, row["checkpoint_id"]), []).append(
+                        (order, (row["task_id"], ch, value))
+                    )
+                elif row["type"] != "empty":
+                    histories[ch]["seed"] = self._load_delta_seed(row["type"], row["blob"])
+                del row
+        for ch, chain in chains.items():
+            for cid in reversed(chain):
+                ordered = sorted(writes.get((ch, cid), ()), key=lambda item: item[0])
+                histories[ch]["writes"].extend(write for _, write in ordered)
+        return histories

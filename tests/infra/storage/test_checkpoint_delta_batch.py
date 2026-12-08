@@ -139,6 +139,12 @@ class DeltaDatabase:
                     )
         return self
 
+    async def stream(self, sql, params, *, binary):
+        assert binary
+        await self.execute(sql, params)
+        for row in self.result:
+            yield row
+
     async def fetchall(self):
         return self.result
 
@@ -407,3 +413,106 @@ async def test_unknown_postgres_saver_version_keeps_upstream_read_path(monkeypat
 
     assert actual == {"messages": {"writes": [], "seed": "full seed"}}
     assert any("EXISTS" in sql for sql, _params in db.queries)
+
+
+async def test_large_delta_rows_are_decoded_before_fetching_the_next_blob(monkeypatch):
+    db = DeltaDatabase()
+    db.add_checkpoint("ancestor", None, {"messages": "v1"})
+    db.add_blob("messages", "v1", ["original"])
+    db.add_write("ancestor", "messages", ["added"])
+    db.add_checkpoint("target", "ancestor")
+    saver = await application_saver(monkeypatch, db)
+    decoded = []
+    load = saver.serde.loads_typed
+
+    def observe(value):
+        decoded.append(value)
+        return load(value)
+
+    monkeypatch.setattr(saver.serde, "loads_typed", observe)
+    streamed = []
+
+    async def stream(sql, params, *, binary):
+        assert binary
+        await db.execute(sql, params)
+        for row in db.result:
+            before = len(decoded)
+            yield row
+            assert len(decoded) == before + 1
+            streamed.append(row["_kind"])
+
+    monkeypatch.setattr(db, "stream", stream, raising=False)
+    result = await saver.aget_delta_channel_history(config=config(), channels=["messages"])
+    assert sorted(streamed) == ["b", "w"]
+    assert result["messages"] == {"seed": ["original"], "writes": [("task", "messages", ["added"])]}
+
+
+async def test_delta_stream_closes_before_returning_connection_on_decode_error(monkeypatch):
+    db = DeltaDatabase()
+    db.add_checkpoint("parent", None, {"messages": "v1"})
+    db.add_blob("messages", "v1", ["seed"])
+    db.add_checkpoint("target", "parent")
+    saver = await application_saver(monkeypatch, db)
+    closed = []
+    original_stream = db.stream
+
+    async def stream(*args, **kwargs):
+        try:
+            async for row in original_stream(*args, **kwargs):
+                yield row
+        finally:
+            closed.append(True)
+
+    def fail(_value):
+        raise ValueError("corrupt blob")
+
+    monkeypatch.setattr(db, "stream", stream)
+    monkeypatch.setattr(saver.serde, "loads_typed", fail)
+    with pytest.raises(ValueError, match="corrupt blob"):
+        await saver.aget_delta_channel_history(config=config(), channels=["messages"])
+    assert closed
+
+
+async def test_large_delta_seed_decodes_the_original_buffer_without_copying_the_wrapper(
+    monkeypatch,
+):
+    from langchain_core.messages import HumanMessage
+
+    db = DeltaDatabase()
+    expected = _DeltaSnapshot([HumanMessage(content="x" * 70000, id="original")])
+    db.add_checkpoint("parent", None, {"messages": "v1"})
+    db.add_blob("messages", "v1", expected)
+    db.add_checkpoint("target", "parent")
+    saver = await application_saver(monkeypatch, db)
+    original_blob = db.blobs["thread", "", "messages", "v1"][1]
+    assert original_blob[0] == 0xC9  # MessagePack ext32
+    buffers = []
+    decode = saver.serde.loads_typed
+
+    def observe(value):
+        buffers.append(value[1])
+        return decode(value)
+
+    monkeypatch.setattr(saver.serde, "loads_typed", observe)
+    result = await saver.aget_delta_channel_history(config=config(), channels=["messages"])
+    assert result["messages"]["seed"] == expected
+    assert len(buffers) == 1 and isinstance(buffers[0], memoryview)
+    assert buffers[0].obj is original_blob
+
+
+async def test_large_delta_seed_respects_custom_extension_hook():
+    from src.infra.storage.checkpoint_postgres import BatchedDeltaPostgresSaver
+
+    serde = JsonPlusSerializer(__unpack_ext_hook__=lambda code, data: ("custom", code))
+    saver = BatchedDeltaPostgresSaver(object(), serde=serde)
+    kind, blob = serde.dumps_typed(_DeltaSnapshot(["x" * 70000]))
+    assert saver._load_delta_seed(kind, blob) == serde.loads_typed((kind, blob)) == ("custom", 7)
+
+
+async def test_large_delta_seed_rejects_truncated_payload():
+    from src.infra.storage.checkpoint_postgres import BatchedDeltaPostgresSaver
+
+    saver = BatchedDeltaPostgresSaver(object())
+    kind, blob = saver.serde.dumps_typed(_DeltaSnapshot(["x" * 70000]))
+    with pytest.raises(ValueError):
+        saver._load_delta_seed(kind, blob[:-1])
