@@ -24,6 +24,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from src.infra.agent.events.buffers import ActivityReferenceFilter
+from src.infra.agent.middleware.compact_history import CompactHistoryMiddleware
 from src.infra.agent.middleware.summary_history import protect_summary_history
 from src.infra.agent.middleware.summary_stats import attach_summary_token_stats
 from src.infra.backend.resource_authority import (
@@ -365,7 +366,12 @@ def summarization_fallback_patch(
                 middleware = [protect_server_artifact_eviction(m) for m in middleware]
                 # Count and summarize after all prompt-producing hooks.
                 return (
-                    [
+                    (
+                        [CompactHistoryMiddleware()]
+                        if any(id(m) in summaries for m in middleware)
+                        else []
+                    )
+                    + [
                         m
                         for m in middleware
                         if id(m) not in summaries

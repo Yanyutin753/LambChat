@@ -95,6 +95,7 @@ def create_subagent_tools(sessions):
                 initial_state={
                     "files": runtime.state.get("files", {}),
                     "messages": runtime.state.get("messages", []),
+                    "_summarization_event": runtime.state.get("_summarization_event"),
                 },
             )
         except GraphBubbleUp:

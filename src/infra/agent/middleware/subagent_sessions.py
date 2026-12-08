@@ -53,7 +53,9 @@ class SubagentSessionMiddleware(AgentMiddleware):
     async def abefore_model(self, state, runtime):
         self.sessions.restore(state.get("subagent_sessions", {}))
         self.sessions.raise_quota_error()
-        messages = self.sessions.drain_parent(state.get("messages", []))
+        messages = self.sessions.drain_parent(
+            state.get("messages", []), state.get("_archived_mail_ids", ())
+        )
         completed = [
             key
             for key, value in self.sessions.records.items()
