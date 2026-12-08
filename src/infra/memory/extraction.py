@@ -425,11 +425,9 @@ async def _get_extraction_model() -> Any:
     model_kwargs: dict[str, Any] = {
         "model_id": model_id,
         "temperature": 0.1,
+        "thinking": {"type": "disabled"},
     }
-    # 0 = 不限制（默认）：思考型模型的 thinking 块会先吃输出预算，固定小
-    # 上限会把结构化 JSON 截断成必然解析失败；不传时用模型默认上限
-    max_tokens = int(getattr(settings, "NATIVE_MEMORY_MAX_TOKENS", 0) or 0)
-    if max_tokens > 0:
+    if (max_tokens := int(getattr(settings, "NATIVE_MEMORY_MAX_TOKENS", 0) or 0)) > 0:
         model_kwargs["max_tokens"] = max_tokens
     if model_value:
         model_kwargs["model"] = model_value
@@ -863,7 +861,8 @@ async def run_extraction_pass(user_id: str, *, backend=None) -> dict[str, Any]:
         except Exception as exc:
             logger.warning("[MemoryExtraction] phase-2 compaction hook failed: %s", exc)
 
-    logger.info("[MemoryExtraction] pass for user %s: %s", user_id, results)
+    log_fn = logger.info if results["claimed"] > 0 else logger.debug
+    log_fn("[MemoryExtraction] pass for user %s: %s", user_id, results)
     return results
 
 

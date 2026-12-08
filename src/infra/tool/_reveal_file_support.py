@@ -192,12 +192,12 @@ async def _download_file_from_backend(backend: Any, file_path: str) -> Optional[
                 logger.info(
                     f"[reveal_file] adownload_files response: path={resp.path}, error={resp.error}, content_len={len(resp.content) if resp.content else 0}"
                 )
-                if resp.content:
-                    return resp.content
-                elif resp.error:
+                if resp.error:
                     logger.warning(f"[reveal_file] Download error: {resp.error}")
                     _last_backend_download_error.set((backend, file_path, resp.error))
                     return None
+                if resp.content is not None:
+                    return resp.content
         except Exception as e:
             logger.warning(
                 f"[reveal_file] adownload_files failed for {file_path}: {_error_text(e)}"
@@ -213,12 +213,12 @@ async def _download_file_from_backend(backend: Any, file_path: str) -> Optional[
                 logger.info(
                     f"[reveal_file] download_files response: path={resp.path}, error={resp.error}, content_len={len(resp.content) if resp.content else 0}"
                 )
-                if resp.content:
-                    return resp.content
-                elif resp.error:
+                if resp.error:
                     logger.warning(f"[reveal_file] Download error: {resp.error}")
                     _last_backend_download_error.set((backend, file_path, resp.error))
                     return None
+                if resp.content is not None:
+                    return resp.content
         except Exception as e:
             logger.warning(f"[reveal_file] download_files failed for {file_path}: {_error_text(e)}")
             if isinstance(e, AppError):

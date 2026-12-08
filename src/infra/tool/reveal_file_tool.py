@@ -469,6 +469,7 @@ async def reveal_file(
             # Distinguish a directory from a missing file so the agent can stop
             # retrying / switch to reveal_project (issue #196). Sandbox only —
             # the local filesystem fallback path doesn't classify directories.
+            probe_error: str | None = None
             if _is_sandbox_backend(backend):
                 probe_error = await _probe_download_error(backend, file_path)
                 if probe_error == "is_directory":
@@ -487,7 +488,10 @@ async def reveal_file(
                             },
                         }
                     )
-            logger.error(f"Failed to read file {file_path} from backend")
+            if probe_error == "file_not_found":
+                logger.warning(f"[reveal_file] File not found on backend: {file_path}")
+            else:
+                logger.error(f"Failed to read file {file_path} from backend")
             missing_file_result = {
                 "type": "file_reveal",
                 "file": {

@@ -7,6 +7,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
+from src.infra.agent.evidence import merge_evidence
 from src.infra.agent.middleware.evidence import EvidenceClock, EvidenceMiddleware
 from src.infra.llm.client import LLMClient
 
@@ -74,10 +75,12 @@ async def test_evidence_snapshot_appends_only_changes_and_preserves_old_messages
     state = {"messages": [HumanMessage(content="Observe")], "evidence": [record]}
     first = await middleware.abefore_model(state, None)
     state["messages"].extend(first["messages"])
-    state["evidence"] = first["evidence"]
+    if "evidence" in first:
+        state["evidence"] = merge_evidence(state["evidence"], first["evidence"])
     original = state["messages"][-1].content
     unchanged = await middleware.abefore_model(state, None)
     assert not unchanged.get("messages")
+    assert "evidence" not in unchanged
 
     clock.generation += 1
     changed = await middleware.abefore_model(state, None)
@@ -149,20 +152,24 @@ async def test_new_turn_does_not_repeat_the_same_stale_evidence_index():
     initial_content = state["messages"][-1].content
 
     second = EvidenceMiddleware(session_id="s", run_id="r2", scope_version="v1")
-    state.update(second.before_agent(state, None))
+    before_second = second.before_agent(state, None)
+    if "evidence" in before_second:
+        state["evidence"] = merge_evidence(state["evidence"], before_second["evidence"])
+    assert state["evidence"][0]["status"] == "stale"
     invalidated = await second.abefore_model(state, None)
-    assert invalidated["evidence"][0]["status"] == "stale"
+    assert "evidence" not in invalidated
     assert '"status": "stale"' in invalidated["messages"][0].content
     state["messages"].extend(invalidated["messages"])
-    state["evidence"] = invalidated["evidence"]
 
     third = EvidenceMiddleware(session_id="s", run_id="r3", scope_version="v2")
-    state.update(third.before_agent(state, None))
+    before_third = third.before_agent(state, None)
+    assert "evidence" not in before_third
     unchanged = await third.abefore_model(state, None)
     assert not unchanged.get("messages"), (
         "Changing run ownership must not repeat an unchanged index"
     )
-    assert unchanged["evidence"][0]["status"] == "stale"
+    assert "evidence" not in unchanged
+    assert state["evidence"][0]["status"] == "stale"
     assert state["messages"][1].content == initial_content
 
     fresh = {
@@ -175,4 +182,5 @@ async def test_new_turn_does_not_repeat_the_same_stale_evidence_index():
     state["evidence"].append(fresh)
     observed = await third.abefore_model(state, None)
     assert '"evidence_id": "fresh-proof"' in observed["messages"][0].content
-    assert observed["evidence"][-1]["status"] == "observed"
+    assert "evidence" not in observed
+    assert state["evidence"][-1]["status"] == "observed"

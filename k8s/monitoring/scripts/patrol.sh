@@ -32,13 +32,32 @@ echo "LambChat 巡检 @ $(date '+%F %T')  窗口=${WINDOW_MIN}min"
 
 # ── 1. Mongo 慢查询 ─────────────────────────────────────────────
 section "1. Mongo 慢查询（>${WINDOW_MIN}min, >100ms）"
-{ docker logs --since "${WINDOW_MIN}m" "$MONGO_CONTAINER" 2>&1 | grep "Slow query" || true; } | python3 -c "
-import json, sys
+MONGO_LOG_PATH=$(docker inspect --format '{{.LogPath}}' "$MONGO_CONTAINER" 2>/dev/null || true)
+{
+  if [[ -n "$MONGO_LOG_PATH" && -r "$MONGO_LOG_PATH" ]]; then
+    tail -n 50000 "$MONGO_LOG_PATH" 2>/dev/null | grep "Slow query" || true
+  else
+    timeout 15 docker logs --tail 50000 --since "${WINDOW_MIN}m" "$MONGO_CONTAINER" 2>&1 | grep "Slow query" || true
+  fi
+} | python3 -c "
+import json, sys, datetime
 from collections import Counter
+cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=int('${WINDOW_MIN}'))
 c, scan = Counter(), Counter()
 for line in sys.stdin:
-    try: a = json.loads(line[line.index('{'):])['attr']
-    except Exception: continue
+    try:
+        outer = json.loads(line)
+        if 'time' in outer and 'log' in outer:
+            ts = datetime.datetime.fromisoformat(outer['time'].replace('Z', '+00:00'))
+            if ts < cutoff:
+                continue
+            inner = outer['log']
+            a = json.loads(inner[inner.index('{'):])['attr']
+        else:
+            a = outer['attr']
+    except Exception:
+        try: a = json.loads(line[line.index('{'):])['attr']
+        except Exception: continue
     cmd, op = a.get('command', {}), a.get('type')
     if 'find' in cmd: shape = 'find ' + json.dumps(cmd.get('filter', {}))[:40]
     elif 'aggregate' in cmd: shape = 'aggregate ' + str(cmd.get('pipeline', [])[:1])[:40]
@@ -58,11 +77,13 @@ mongo_exec '
 const s = db.getSiblingDB("admin").serverStatus();
 print("  queue:", JSON.stringify(s.globalLock.currentQueue), " active:", JSON.stringify(s.globalLock.activeClients), " conn:", s.connections.current);
 const t = db.getSiblingDB("agent_state").traces;
-print("  running traces:", t.countDocuments({status:"running"}), " 其中超1h:", t.countDocuments({status:"running", updated_at:{$lt:new Date(Date.now()-3600e3)}}));
+const staleFilter = {status:"running", "metadata.waiting_human":{$ne:true}, updated_at:{$lt:new Date(Date.now()-3600e3)}};
+const waitingHuman = t.countDocuments({status:"running", "metadata.waiting_human":true});
+print("  running traces:", t.countDocuments({status:"running"}), " 其中超1h(不含HITL):", t.countDocuments(staleFilter), " HITL挂起:", waitingHuman);
 print("  error traces 24h:", t.countDocuments({status:"error", started_at:{$gte:new Date(Date.now()-86400e3)}}));
 '
-ZOMBIE=$(mongo_exec 'print(db.getSiblingDB("agent_state").traces.countDocuments({status:"running", updated_at:{$lt:new Date(Date.now()-3600e3)}}))' | tail -1 | tr -d '[:space:]')
-[[ "${ZOMBIE:-0}" != "0" ]] && flag "僵尸 running trace ${ZOMBIE} 条（>1h 无更新）"
+ZOMBIE=$(mongo_exec 'print(db.getSiblingDB("agent_state").traces.countDocuments({status:"running", "metadata.waiting_human":{$ne:true}, updated_at:{$lt:new Date(Date.now()-3600e3)}}))' | tail -1 | tr -d '[:space:]')
+[[ "${ZOMBIE:-0}" != "0" ]] && flag "僵尸 running trace ${ZOMBIE} 条（>1h 无更新，已排除 HITL 挂起）"
 
 # ── 3. 后端 ERROR/WARNING 分布 ──────────────────────────────────
 section "3. 后端日志 ERROR/WARNING 分布（${WINDOW_MIN}min）"

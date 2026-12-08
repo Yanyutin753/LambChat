@@ -14,6 +14,10 @@ GRADER_STALE_EVIDENCE_WARNING = (
     "Source is stale, unavailable, or outside the authorized evidence directory"
 )
 
+# 消费方（evidence_index / load_grader_evidence）均只读取最近 20 条记录；
+# 限制 checkpoint 中保留的上限，避免超长会话将数万条历史 stale 记录反复序列化写爆 PG。
+MAX_EVIDENCE_RECORDS = 100
+
 
 def content_sha256(content: Any) -> str:
     canonical = json.dumps(content, ensure_ascii=False, sort_keys=True, default=str)
@@ -69,6 +73,26 @@ def verified_original_content(text: str, record: dict) -> Any:
     return saved["content"]
 
 
+def _bound_evidence_records(values: list[dict]) -> list[dict]:
+    if len(values) <= MAX_EVIDENCE_RECORDS:
+        return values
+    active_indices = [
+        idx for idx, item in enumerate(values) if item.get("status") in {"observed", "verified"}
+    ]
+    if len(active_indices) >= MAX_EVIDENCE_RECORDS:
+        keep = set(active_indices[-MAX_EVIDENCE_RECORDS:])
+    else:
+        keep = set(active_indices)
+        budget = MAX_EVIDENCE_RECORDS - len(keep)
+        for idx in range(len(values) - 1, -1, -1):
+            if budget <= 0:
+                break
+            if idx not in keep:
+                keep.add(idx)
+                budget -= 1
+    return [item for idx, item in enumerate(values) if idx in keep]
+
+
 def merge_evidence(left: list[dict] | None, right: list[dict] | None) -> list[dict]:
     records = {item["evidence_id"]: item for item in left or []}
     for item in right or []:
@@ -86,7 +110,7 @@ def merge_evidence(left: list[dict] | None, right: list[dict] | None) -> list[di
                 ),
             }
         records[item["evidence_id"]] = item
-    return list(records.values())
+    return _bound_evidence_records(list(records.values()))
 
 
 def evidence_index(records: list[dict], scope_version: str) -> str:

@@ -17,6 +17,7 @@ from langgraph.types import Command
 
 from src.infra.agent.events.tool_outputs import detect_tool_error
 from src.infra.agent.evidence import (
+    MAX_EVIDENCE_RECORDS,
     content_sha256,
     evidence_directory,
     evidence_index,
@@ -44,6 +45,17 @@ class EvidenceClock:
             and record.get("evidence_clock_token") == self.token
             and record.get("evidence_clock_generation") == self.generation
         )
+
+    def invalidated_delta(self, records: list[dict]) -> list[dict]:
+        return [
+            {
+                **item,
+                "status": "stale",
+                "invalidation_reason": "Workspace inputs changed or execution ownership was restored; obtain a fresh observation",
+            }
+            for item in records
+            if item.get("status") in {"observed", "verified"} and not self.current(item)
+        ]
 
     def invalidate_old(self, records: list[dict]) -> list[dict]:
         return [
@@ -87,12 +99,16 @@ class EvidenceMiddleware(AgentMiddleware):
         self._source_lock = asyncio.Lock()
 
     def before_agent(self, state, runtime):
-        return {
+        existing = state.get("evidence", [])
+        delta = self.clock.invalidated_delta(existing)
+        update: dict[str, Any] = {
             "_evidence_scope_version": self.scope_version,
             "_evidence_clock_token": self.clock.token,
             "_evidence_clock_generation": self.clock.generation,
-            "evidence": self.clock.invalidate_old(state.get("evidence", [])),
         }
+        if delta or len(existing) > MAX_EVIDENCE_RECORDS:
+            update["evidence"] = delta
+        return update
 
     async def _write(self, record: dict, content: Any) -> str | None:
         path = f"{evidence_directory(self.backend)}/{record['evidence_id']}.json"
@@ -135,9 +151,13 @@ class EvidenceMiddleware(AgentMiddleware):
                     return None
 
     async def abefore_model(self, state, runtime):
-        records = self.clock.invalidate_old(state.get("evidence", []))
+        existing = state.get("evidence", [])
+        delta = self.clock.invalidated_delta(existing)
+        records = self.clock.invalidate_old(existing) if delta else existing
         index = evidence_index(records, self.scope_version)
-        update: dict[str, Any] = {"evidence": records}
+        update: dict[str, Any] = {}
+        if delta or len(existing) > MAX_EVIDENCE_RECORDS:
+            update["evidence"] = delta
         content = (
             "System-recorded evidence snapshot. The latest snapshot supersedes earlier indexes.\n\n"
             "Internal evidence metadata; this does not start a user or Goal turn. "
@@ -167,7 +187,9 @@ class EvidenceMiddleware(AgentMiddleware):
         if call["name"] in {"get_goal", "update_goal"}:
             return await handler(request)
         state = getattr(request, "state", {})
-        records = self.clock.invalidate_old(state.get("evidence", []))
+        existing = state.get("evidence", [])
+        prior_delta = self.clock.invalidated_delta(existing)
+        records = self.clock.invalidate_old(existing) if prior_delta else existing
         state["evidence"] = records
         mutating = call["name"] in {
             "write_file",
@@ -184,19 +206,27 @@ class EvidenceMiddleware(AgentMiddleware):
             "env_var_delete",
             "env_var_delete_all",
         }
+        mutated_delta: list[dict[str, Any]] = []
         if mutating:
             self.clock.active_writes += 1
             self.clock.generation += 1
-            records = [
-                {
-                    **item,
-                    "status": "stale",
-                    "invalidation_reason": f"Inputs may change during {call['name']}; revalidate before relying on prior proof",
-                }
-                for item in state.get("evidence", [])
+            reason = (
+                f"Inputs may change during {call['name']}; revalidate before relying on prior proof"
+            )
+            mutated_delta = [
+                {**item, "status": "stale", "invalidation_reason": reason}
+                for item in records
+                if item.get("status") != "stale"
             ]
-            # Make concurrent graders/readers see invalidation before the write begins.
-            state["evidence"] = records
+            if mutated_delta:
+                records = [
+                    {**item, "status": "stale", "invalidation_reason": reason}
+                    if item.get("status") != "stale"
+                    else item
+                    for item in records
+                ]
+                # Make concurrent graders/readers see invalidation before the write begins.
+                state["evidence"] = records
         generation = self.clock.generation
         raised = None
         try:
@@ -285,7 +315,9 @@ class EvidenceMiddleware(AgentMiddleware):
                 and item.get("scope_version") == self.scope_version
             ]
         child_records = self.clock.invalidate_old(child_records)
-        update["evidence"] = self.clock.invalidate_old([*records, *child_records, record])
+        update["evidence"] = self.clock.invalidate_old(
+            [*prior_delta, *mutated_delta, *child_records, record]
+        )
         if raised is not None:
             state["evidence"] = merge_evidence(state.get("evidence", []), update["evidence"])
             raise raised

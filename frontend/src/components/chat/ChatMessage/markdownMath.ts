@@ -820,6 +820,31 @@ function scanLine(scan: Scan, index: number, from: number): number {
   const first = constructs.length;
   let pos = from;
 
+  // Opener events scan the rest of the line for their closer; with no closer
+  // found, later openers of the same kind would repeat that whole scan.
+  // Queries move forward, so a miss memoized at the earliest position covers
+  // the rest; a query before it still scans for real.
+  const noCloserPast = new Map<TokenKind, number>();
+  const lineCloser = (at: number, kind: TokenKind): Token | null => {
+    const exhausted = noCloserPast.get(kind);
+    if (exhausted !== undefined && at >= exhausted) return null;
+    const close = nextTokenOf(line, at, kind);
+    if (!close) noCloserPast.set(kind, at);
+    return close;
+  };
+  // `findCloser` reads only immutable scan state, so one result per kind and
+  // bound serves every opener on the line.
+  const closerMemo = new Map<string, Search>();
+  const lineFindCloser = (kind: TokenKind, bounded: boolean): Search => {
+    const key = `${kind}:${bounded}`;
+    let found = closerMemo.get(key);
+    if (found === undefined) {
+      found = findCloser(scan, index, kind, bounded);
+      closerMemo.set(key, found);
+    }
+    return found;
+  };
+
   const rewrite = (start: number, end: number, text: string) =>
     constructs.push({ kind: "rewrite", start, end, text });
   const charBefore = (col: number) => {
@@ -918,7 +943,7 @@ function scanLine(scan: Scan, index: number, from: number): number {
     }
     switch (token.kind) {
       case "parenOpen": {
-        const close = nextTokenOf(line, token.end, "parenClose");
+        const close = lineCloser(token.end, "parenClose");
         const body = close ? line.slice(token.end, close.start) : "";
         if (!close || !body || REGEX_GROUP.test(body)) {
           if (!close && index === lines.length - 1)
@@ -946,7 +971,7 @@ function scanLine(scan: Scan, index: number, from: number): number {
         pos = token.end;
         continue;
       case "bracketOpen": {
-        const close = nextTokenOf(line, token.end, "bracketClose");
+        const close = lineCloser(token.end, "bracketClose");
         if (close) {
           const body = line.slice(token.end, close.start);
           if (isCitation(body)) pos = token.end;
@@ -975,7 +1000,7 @@ function scanLine(scan: Scan, index: number, from: number): number {
           pos = token.end;
           continue;
         }
-        const closer = findCloser(scan, index, "bracketClose", true);
+        const closer = lineFindCloser("bracketClose", true);
         if (closer === "boundary" || closer === "end") {
           if (closer === "end")
             constructs.push({ kind: "open", start: base + token.start });
@@ -1043,7 +1068,7 @@ function scanLine(scan: Scan, index: number, from: number): number {
       }
       case "display": {
         const ownLine = token.start === prefix.length;
-        const close = nextTokenOf(line, token.end, "display");
+        const close = lineCloser(token.end, "display");
         if (close) {
           const body = line.slice(token.end, close.start);
           // Alone on its line the formula is a block; between words it stays
@@ -1065,7 +1090,7 @@ function scanLine(scan: Scan, index: number, from: number): number {
         // The rest of an opening fence line is parsed as fence meta and dropped,
         // so only what reads as a language tag is left in place.
         const meta = ownLine && /^[a-zA-Z]{2,}$/.test(lead);
-        const closer = findCloser(scan, index, "display", !ownLine);
+        const closer = lineFindCloser("display", !ownLine);
         if (closer === "boundary" || closer === "end") {
           if (closer === "end")
             constructs.push({ kind: "open", start: base + token.start });

@@ -439,3 +439,82 @@ async def test_cancel_lifespan_background_tasks_for_shutdown_cancels_registered_
 @pytest.mark.asyncio
 async def test_shutdown_background_task_list_includes_feishu_task() -> None:
     assert "feishu_task" in api_main._LIFESPAN_BACKGROUND_TASK_NAMES
+
+
+@pytest.mark.asyncio
+async def test_session_search_backfill_skips_baseline_reset_on_cancel_and_closes_both_workers() -> (
+    None
+):
+    from src.infra.session.backfill import run_startup_search_backfill
+
+    closed: list[str] = []
+    reset_called = False
+    started = asyncio.Event()
+
+    class _SessionWorker:
+        async def run_until_complete(self) -> int:
+            started.set()
+            await asyncio.Event().wait()
+            return 0
+
+        async def close(self) -> None:
+            closed.append("session")
+            raise RuntimeError("redis already closed")
+
+    class _ConversationWorker:
+        async def run_until_complete(self) -> int:
+            return 0
+
+        async def close(self) -> None:
+            closed.append("conversation")
+
+    class _Monitor:
+        async def reset_baseline(self) -> None:
+            nonlocal reset_called
+            reset_called = True
+
+    task = asyncio.create_task(
+        run_startup_search_backfill(
+            _Monitor(),
+            session_worker_factory=_SessionWorker,
+            conversation_worker_factory=_ConversationWorker,
+            startup_delay=0.0,
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert closed == ["session", "conversation"]
+    assert reset_called is False
+
+
+@pytest.mark.asyncio
+async def test_session_search_backfill_swallows_baseline_reset_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from src.infra.session.backfill import run_startup_search_backfill
+
+    class _Worker:
+        async def run_until_complete(self) -> int:
+            return 0
+
+        async def close(self) -> None:
+            return None
+
+    class _FailingMonitor:
+        async def reset_baseline(self) -> None:
+            raise RuntimeError("monitor unavailable")
+
+    with caplog.at_level(logging.WARNING, logger="src.infra.session.backfill"):
+        await run_startup_search_backfill(
+            _FailingMonitor(),
+            session_worker_factory=_Worker,
+            conversation_worker_factory=_Worker,
+            startup_delay=0.0,
+        )
+
+    assert any(
+        "baseline reset after session search backfill failed" in r.message for r in caplog.records
+    )

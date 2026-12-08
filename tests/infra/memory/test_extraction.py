@@ -1760,10 +1760,12 @@ async def test_extraction_model_default_has_no_token_cap(monkeypatch):
 
     await _get_extraction_model()
     assert "max_tokens" not in captured  # 0 = 不限制：不传，用模型默认上限
+    assert captured["thinking"] == {"type": "disabled"}
 
     monkeypatch.setattr(extraction.settings, "NATIVE_MEMORY_MAX_TOKENS", 4000)
     await _get_extraction_model()
     assert captured["max_tokens"] == 4000  # 显式上限透传
+    assert captured["thinking"] == {"type": "disabled"}
 
 
 @pytest.mark.asyncio
