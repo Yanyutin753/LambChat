@@ -25,6 +25,7 @@ from src.agents.core.node_utils import (
 from src.agents.core.subagent_prompts import build_response_language_section
 from src.agents.core.thinking import build_thinking_config
 from src.agents.quick_agent.prompt import QUICK_SYSTEM_PROMPT, SEARCH_HANDOFF_TOOL
+from src.infra.agent.middleware.compact_history import compact_history
 from src.infra.agent.middleware.dead_attachment import without_image_inputs
 from src.infra.agent.middleware.image_url import prepare_image_messages
 from src.infra.agent.middleware.subagent_activity import ActivityReferenceMiddleware
@@ -168,12 +169,21 @@ async def quick_agent_node(state: Dict[str, Any], config: RunnableConfig) -> Dic
     ai_message = ActivityReferenceMiddleware._strip_model_references(ai_message)
 
     # Models may repeat historical execution tools; Search must re-plan, never replay them.
+    compact = compact_history(state)
+
+    def append_to_checkpoint(new_messages):
+        if compact is None:
+            return {"messages": new_messages}
+        from langgraph.types import Overwrite
+
+        return {**compact, "messages": Overwrite([*compact["messages"].value, *new_messages])}
+
     if configurable.get("allow_search_handoff") and ai_message.tool_calls:
         # Commit the request before changing executors; Search reuses this ID to deduplicate.
         presenter = configurable.get("presenter")
         human_message.id = f"handoff-user:{presenter.run_id if presenter else uuid4().hex}"
         return {
-            "messages": [human_message],
+            **append_to_checkpoint([human_message]),
             "output": "",
             "agent_handoff": {"agent_id": "search", "message_id": human_message.id},
         }
@@ -182,7 +192,7 @@ async def quick_agent_node(state: Dict[str, Any], config: RunnableConfig) -> Dic
         raise AppError(ErrorCode.INTERNAL_ERROR)
 
     return {
-        "messages": [human_message, ai_message],
+        **append_to_checkpoint([human_message, ai_message]),
         "output": _extract_text(ai_message.content),
         "agent_handoff": None,
     }

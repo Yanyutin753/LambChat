@@ -34,6 +34,8 @@ class QuickAgentState(DeepAgentState):
     input: str
     session_id: str
     _summarization_event: Annotated[NotRequired[SummarizationEvent | None], PrivateStateAttr]
+    _archived_mail_ids: NotRequired[Annotated[list[str], PrivateStateAttr]]
+    _archived_human_count: NotRequired[Annotated[int, PrivateStateAttr]]
     output: str
     agent_handoff: NotRequired[dict[str, Any] | None]
     attachments: Optional[List[Dict[str, Any]]]

@@ -11,6 +11,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from src.agents.core.subagent_prompts import SUBAGENT_PROMPT
 from src.infra.agent.middleware import summarization_fallback_patch
+from src.infra.agent.middleware.compact_history import CompactHistoryMiddleware
 from src.infra.agent.middleware.embedded_feature_skills import EmbeddedFeatureSkillsMiddleware
 from src.infra.agent.middleware.evidence import EvidenceMiddleware
 from src.infra.agent.middleware.subagent_sessions import SubagentSessionMiddleware
@@ -80,6 +81,7 @@ def assemble_subagent_sessions(
                         "model": child_model,
                         "tools": spec.get("tools", tools),
                         "middleware": [
+                            CompactHistoryMiddleware(child=True),
                             protect_server_artifact_eviction(FilesystemMiddleware(backend=backend)),
                             PatchToolCallsMiddleware(),
                             *[
