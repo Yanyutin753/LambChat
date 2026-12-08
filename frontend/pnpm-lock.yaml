@@ -143,8 +143,8 @@ importers:
         specifier: ^3.10.2
         version: 3.10.2
       katex:
-        specifier: ^0.19.0
-        version: 0.19.0
+        specifier: 0.16.47
+        version: 0.16.47
       lexical:
         specifier: 0.52.0
         version: 0.52.0(typescript@6.0.3)
@@ -4423,10 +4423,6 @@ packages:
 
   katex@0.18.10:
     resolution: {integrity: sha512-/B6p9eY9DX7aHBfpkHdpirDTZ5QH9xTwL9y837PWuzuv41O5jFdqNQwVQEQsimY0/iVNkwBY4+4hMfhQ7d4Dbw==}
-    hasBin: true
-
-  katex@0.19.0:
-    resolution: {integrity: sha512-v6Tznz3zJ7u3niRCoDTsumM2+HA2XXcCu+WAacCeHD2z3p9A9Ks987o5FzfTGBN0e8A0vjEgIDvLbICrXpdw/Q==}
     hasBin: true
 
   keyv@5.6.0:
@@ -10804,10 +10800,6 @@ snapshots:
       commander: 8.3.0
 
   katex@0.18.10:
-    dependencies:
-      commander: 15.0.0
-
-  katex@0.19.0:
     dependencies:
       commander: 15.0.0
 
