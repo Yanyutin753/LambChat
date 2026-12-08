@@ -7,6 +7,7 @@
 
 import { API_BASE } from "./config";
 import { authFetch } from "./fetch";
+import { getValidAccessToken } from "./tokenManager";
 
 export interface FxRatesResponse {
   base: string;
@@ -46,7 +47,7 @@ const FX_CACHE_TTL_MS = 30 * 60 * 1000;
 let fxCache: { doc: FxRatesResponse | null; at: number } | null = null;
 let fxInflight: Promise<FxRatesResponse | null> | null = null;
 
-/** 获取 USD 基准汇率表（带缓存；失败返回 null） */
+/** 获取 USD 基准汇率表（带缓存；未登录或失败返回 null） */
 export async function getFxRates(
   force = false,
 ): Promise<FxRatesResponse | null> {
@@ -55,6 +56,11 @@ export async function getFxRates(
     return fxCache.doc;
   }
   if (!force && fxInflight) return fxInflight;
+
+  const token = await getValidAccessToken();
+  if (!token) {
+    return null;
+  }
 
   fxInflight = authFetch<FxRatesResponse>(`${API_BASE}/api/pricing/rates`)
     .then((doc) => {

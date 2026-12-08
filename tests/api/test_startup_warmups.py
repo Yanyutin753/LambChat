@@ -518,3 +518,10 @@ async def test_session_search_backfill_swallows_baseline_reset_error(
     assert any(
         "baseline reset after session search backfill failed" in r.message for r in caplog.records
     )
+
+
+def test_startup_index_initializers_include_share_storage() -> None:
+    from src.api.startup_indexes import get_startup_index_initializers
+
+    names = [name for name, _fn in get_startup_index_initializers()]
+    assert "share_storage" in names
