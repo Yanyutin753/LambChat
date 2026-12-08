@@ -139,6 +139,12 @@ class DeltaDatabase:
                     )
         return self
 
+    async def stream(self, sql, params, *, binary):
+        assert binary
+        await self.execute(sql, params)
+        for row in self.result:
+            yield row
+
     async def fetchall(self):
         return self.result
 
@@ -407,3 +413,35 @@ async def test_unknown_postgres_saver_version_keeps_upstream_read_path(monkeypat
 
     assert actual == {"messages": {"writes": [], "seed": "full seed"}}
     assert any("EXISTS" in sql for sql, _params in db.queries)
+
+
+async def test_large_delta_rows_are_decoded_before_fetching_the_next_blob(monkeypatch):
+    db = DeltaDatabase()
+    db.add_checkpoint("ancestor", None, {"messages": "v1"})
+    db.add_blob("messages", "v1", ["original"])
+    db.add_write("ancestor", "messages", ["added"])
+    db.add_checkpoint("target", "ancestor")
+    saver = await application_saver(monkeypatch, db)
+    decoded = []
+    load = saver.serde.loads_typed
+
+    def observe(value):
+        decoded.append(value)
+        return load(value)
+
+    monkeypatch.setattr(saver.serde, "loads_typed", observe)
+    streamed = []
+
+    async def stream(sql, params, *, binary):
+        assert binary
+        await db.execute(sql, params)
+        for row in db.result:
+            before = len(decoded)
+            yield row
+            assert len(decoded) == before + 1
+            streamed.append(row["_kind"])
+
+    monkeypatch.setattr(db, "stream", stream, raising=False)
+    result = await saver.aget_delta_channel_history(config=config(), channels=["messages"])
+    assert sorted(streamed) == ["b", "w"]
+    assert result["messages"] == {"seed": ["original"], "writes": [("task", "messages", ["added"])]}
