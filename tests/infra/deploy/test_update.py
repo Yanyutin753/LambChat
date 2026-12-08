@@ -22,10 +22,6 @@ def updater(monkeypatch):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "service_probe", lambda route: None, raising=False)
 
-    from contextlib import nullcontext
-
-    monkeypatch.setattr(module, "protect_worker_change", lambda *args: nullcontext())
-
     class FreeSocket:
         def __enter__(self):
             return self
