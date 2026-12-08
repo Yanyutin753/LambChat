@@ -90,9 +90,12 @@ def setup_logging() -> None:
 
     # 降低第三方库日志级别
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("urllib3").setLevel(logging.WARNING)
     logging.getLogger("asyncio").setLevel(logging.WARNING)
+    # oss2.api 在 object_exists(key) 命中 404 NoSuchKey 时以 INFO 打印完整异常体
+    logging.getLogger("oss2").setLevel(logging.WARNING)
 
 
 def get_logger(name: str) -> logging.Logger:

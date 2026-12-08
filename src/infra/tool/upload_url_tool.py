@@ -8,6 +8,7 @@ URL 文件上传到沙箱工具
 """
 
 import base64
+import inspect
 import json
 import re
 from tempfile import SpooledTemporaryFile
@@ -37,6 +38,12 @@ logger = get_logger(__name__)
 # 下载超时（秒）
 _DOWNLOAD_TIMEOUT = 60
 
+# 沙箱侧外部 URL 下载限时（秒）：本地桌面端（可能受限网络/GFW）下载外链超时时
+# 应快速失败并切回服务端流式上传，避免卡满 120s 的 SANDBOX_LOCAL_EXEC_TIMEOUT。
+_SANDBOX_EXTERNAL_DOWNLOAD_TIMEOUT = 25
+_SANDBOX_DOWNLOAD_SOCKET_TIMEOUT = 15
+_SANDBOX_DOWNLOAD_USER_AGENT = "Mozilla/5.0 (compatible; LambChat/1.0)"
+
 # 最大文件大小（50MB，与 S3_INTERNAL_UPLOAD_MAX_SIZE 保持一致）
 _MAX_FILE_SIZE = 50 * 1024 * 1024
 
@@ -59,15 +66,21 @@ async def _json_dumps_result(data: dict[str, Any]) -> str:
     return await run_long_blocking_io(json.dumps, data, ensure_ascii=False)
 
 
-def _sandbox_download_command(url: str, file_path: str) -> str:
+def _sandbox_download_command(
+    url: str, file_path: str, *, timeout: int = _SANDBOX_EXTERNAL_DOWNLOAD_TIMEOUT
+) -> str:
+    total_timeout = max(1, int(timeout))
+    socket_timeout = min(_SANDBOX_DOWNLOAD_SOCKET_TIMEOUT, total_timeout)
     script = f"""
 import os
+import time
 import urllib.request
 
 url = {url!r}
 file_path = {file_path!r}
 max_size = {_MAX_FILE_SIZE!r}
 chunk_size = 1024 * 1024
+deadline = time.monotonic() + {total_timeout!r}
 
 if file_path.startswith("../.shared/"):
     file_path = os.path.join(os.environ["LAMBCHAT_SHARED"], file_path[len("../.shared/"):])
@@ -78,10 +91,13 @@ if parent:
 
 tmp_path = file_path + ".download_tmp"
 total = 0
+req = urllib.request.Request(url, headers={{"User-Agent": {_SANDBOX_DOWNLOAD_USER_AGENT!r}}})
 try:
-    with urllib.request.urlopen(url, timeout={_DOWNLOAD_TIMEOUT!r}) as response:
+    with urllib.request.urlopen(req, timeout={socket_timeout!r}) as response:
         with open(tmp_path, "wb") as out:
             while True:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Download timed out")
                 chunk = response.read(chunk_size)
                 if not chunk:
                     break
@@ -157,23 +173,49 @@ def _classify_download_failure(output: str) -> str:
     for pattern, label in _FAILURE_CATEGORY_PATTERNS:
         if pattern in output:
             return label
+    if "timeout" in output.lower():
+        return "timeout"
     if "Traceback" in output or "Error" in output:
         return "python_exception"
     return "unknown"
 
 
-async def _execute_sandbox_download(backend, url: str, file_path: str) -> tuple[bool, str]:
+def _accepts_timeout_kwarg(func: Any) -> bool:
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    return "timeout" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+async def _execute_sandbox_download(
+    backend,
+    url: str,
+    file_path: str,
+    *,
+    timeout: int = _SANDBOX_EXTERNAL_DOWNLOAD_TIMEOUT,
+) -> tuple[bool, str]:
     resolver = getattr(backend, "aresolve_path", None)
     if not callable(resolver):
         resolver = getattr(getattr(backend, "default", None), "aresolve_path", None)
     if callable(resolver):
         file_path = await resolver(file_path)
 
-    command = _sandbox_download_command(url, file_path)
+    download_timeout = max(1, int(timeout))
+    exec_timeout = download_timeout + 5
+    command = _sandbox_download_command(url, file_path, timeout=download_timeout)
     if hasattr(backend, "aexecute"):
-        result = await backend.aexecute(command)
+        if _accepts_timeout_kwarg(backend.aexecute):
+            result = await backend.aexecute(command, timeout=exec_timeout)
+        else:
+            result = await backend.aexecute(command)
     elif hasattr(backend, "execute"):
-        result = await run_long_blocking_io(backend.execute, command)
+        if _accepts_timeout_kwarg(backend.execute):
+            result = await run_long_blocking_io(backend.execute, command, timeout=exec_timeout)
+        else:
+            result = await run_long_blocking_io(backend.execute, command)
     else:
         return False, "backend does not support execute"
 
@@ -367,8 +409,11 @@ async def upload_url_to_sandbox(
         logger.info("[upload_url_to_sandbox] storage_direct_url_resolved=True")
 
     if hasattr(backend, "aexecute") or hasattr(backend, "execute"):
+        sandbox_timeout = _DOWNLOAD_TIMEOUT if direct_url else _SANDBOX_EXTERNAL_DOWNLOAD_TIMEOUT
         try:
-            ok, status = await _execute_sandbox_download(backend, url, file_path)
+            ok, status = await _execute_sandbox_download(
+                backend, url, file_path, timeout=sandbox_timeout
+            )
             if ok:
                 logger.info("[upload_url_to_sandbox] sandbox_download_succeeded")
                 return await _json_dumps_result(

@@ -183,3 +183,52 @@ class ConversationHistoryBackfillWorker(SessionSearchBackfillWorker):
 
     async def _run_batch(self) -> int:
         return await self._service.backfill_indexes(batch_size=self._batch_size)
+
+
+async def run_startup_search_backfill(
+    memory_monitor: Any,
+    *,
+    session_worker_factory: Any = None,
+    conversation_worker_factory: Any = None,
+    startup_delay: float | None = None,
+) -> None:
+    """Run startup session/conversation search backfill and reset memory baseline safely."""
+    from src.kernel.config import settings
+
+    session_factory = session_worker_factory or SessionSearchBackfillWorker
+    conversation_factory = conversation_worker_factory or ConversationHistoryBackfillWorker
+    worker = session_factory()
+    conversation_worker = conversation_factory()
+    cancelled = False
+    try:
+        delay = (
+            startup_delay
+            if startup_delay is not None
+            else getattr(settings, "SESSION_SEARCH_BACKFILL_STARTUP_DELAY_SECONDS", 30.0)
+        )
+        if delay > 0:
+            await asyncio.sleep(delay)
+        rebuilt = await worker.run_until_complete()
+        logger.info("Session search backfill finished, rebuilt %s sessions", rebuilt)
+        indexed = await conversation_worker.run_until_complete()
+        logger.info("Conversation search backfill finished, indexed %s traces", indexed)
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
+    except Exception as e:
+        logger.warning("Session search backfill failed: %s", e)
+    finally:
+        for closeable in (worker, conversation_worker):
+            try:
+                await closeable.close()
+            except Exception as close_err:
+                logger.warning("Session search backfill close failed: %s", close_err)
+        if not cancelled:
+            try:
+                await memory_monitor.reset_baseline()
+                logger.info("Memory monitor baseline reset after session search backfill")
+            except Exception as reset_err:
+                logger.warning(
+                    "Memory monitor baseline reset after session search backfill failed: %s",
+                    reset_err,
+                )
