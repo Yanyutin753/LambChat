@@ -1,6 +1,7 @@
 """Batched delta reads for the explicitly supported PostgreSQL saver releases."""
 
 from collections.abc import Mapping, Sequence
+from contextlib import aclosing
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
@@ -140,8 +141,11 @@ class BatchedDeltaPostgresSaver(AsyncPostgresSaver):
         # A single history can contain multiple full replacements. Release each wire blob
         # before requesting the next row, while retaining LangGraph's ordered writes.
         writes: dict[tuple[str, str], list[tuple[tuple[str, str, int], PendingWrite]]] = {}
-        async with self._cursor() as cur:
-            async for row in cur.stream(stage2_sql, params, binary=True):
+        async with (
+            self._cursor() as cur,
+            aclosing(cur.stream(stage2_sql, params, binary=True)) as rows,
+        ):
+            async for row in rows:
                 ch = row["channel"]
                 if row["_kind"] == "w":
                     order = writes_sort_key(row["task_path"], row["task_id"], row["idx"])

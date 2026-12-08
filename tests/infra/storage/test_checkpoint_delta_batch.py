@@ -445,3 +445,29 @@ async def test_large_delta_rows_are_decoded_before_fetching_the_next_blob(monkey
     result = await saver.aget_delta_channel_history(config=config(), channels=["messages"])
     assert sorted(streamed) == ["b", "w"]
     assert result["messages"] == {"seed": ["original"], "writes": [("task", "messages", ["added"])]}
+
+
+async def test_delta_stream_closes_before_returning_connection_on_decode_error(monkeypatch):
+    db = DeltaDatabase()
+    db.add_checkpoint("parent", None, {"messages": "v1"})
+    db.add_blob("messages", "v1", ["seed"])
+    db.add_checkpoint("target", "parent")
+    saver = await application_saver(monkeypatch, db)
+    closed = []
+    original_stream = db.stream
+
+    async def stream(*args, **kwargs):
+        try:
+            async for row in original_stream(*args, **kwargs):
+                yield row
+        finally:
+            closed.append(True)
+
+    def fail(_value):
+        raise ValueError("corrupt blob")
+
+    monkeypatch.setattr(db, "stream", stream)
+    monkeypatch.setattr(saver.serde, "loads_typed", fail)
+    with pytest.raises(ValueError, match="corrupt blob"):
+        await saver.aget_delta_channel_history(config=config(), channels=["messages"])
+    assert closed
