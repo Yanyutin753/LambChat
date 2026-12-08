@@ -87,6 +87,10 @@ def _resolve_glm_effort(model_name: str, thinking: dict[str, Any]) -> Optional[s
     }.get(level)
 
 
+def _is_thinking_disabled(thinking: Optional[dict[str, Any]]) -> bool:
+    return isinstance(thinking, dict) and thinking.get("type") == "disabled"
+
+
 def _resolve_reasoning_effort(
     provider: str,
     model_name: str,
@@ -95,14 +99,21 @@ def _resolve_reasoning_effort(
     """Map a thinking config to reasoning_effort for OpenAI-protocol providers.
 
     Returns None when the provider/model family is not documented to accept
-    reasoning_effort. Thinking is always enabled; only the level varies.
+    reasoning_effort. When ``thinking={"type": "disabled"}`` is requested by
+    internal structured-output callers, hybrid-reasoning GLM omits effort while
+    always-thinking families fall back to their lowest supported effort.
     """
     provider = normalize_provider(provider)
     name = model_name.lower()
+    disabled = _is_thinking_disabled(thinking)
+    if disabled and _is_zhipu_thinking_model(name):
+        return None
     glm_effort = _resolve_glm_effort(name, thinking)
     if glm_effort is not None:
         return glm_effort
     if is_deepseek_thinking_model(name):
+        if disabled:
+            return "low"
         level = str(thinking.get("level") or "medium")
         return {"low": "low", "medium": "high", "high": "high", "max": "max"}.get(level, "high")
     prefixes = _REASONING_EFFORT_PREFIXES.get(provider)
@@ -116,6 +127,8 @@ def _resolve_reasoning_effort(
     if not any(name.startswith(prefix) for prefix in prefixes):
         return None
 
+    if disabled:
+        return "low"
     level = str(thinking.get("level") or "medium")
     if level == "max" and provider in {"openai", "xai"}:
         # max 档原生支持度按家族分野：gpt-6 与 grok-4.6+ 原生接受
@@ -139,6 +152,8 @@ def _resolve_zhipu_thinking_body(
     name = model_name.lower()
     if not _is_zhipu_thinking_model(name):
         return None
+    if _is_thinking_disabled(thinking):
+        return {"thinking": {"type": "disabled"}}
     return {"thinking": {"type": "enabled"}}
 
 
@@ -157,8 +172,9 @@ def _resolve_anthropic_thinking(
     and CC-Max style relays 400 on the field itself even at the default 1.0,
     while omitting equals the default for the official API.
     """
+    disabled = _is_thinking_disabled(thinking)
     if is_deepseek_thinking_model(model_name):
-        if not thinking:
+        if not thinking or disabled:
             return None, None, None
         level = str(thinking.get("level") or "high")
         return {"type": "enabled"}, "high" if level == "medium" else level, None
@@ -176,9 +192,10 @@ def _resolve_anthropic_thinking(
         return None, None, None
     # GLM 思考系挂在 Anthropic 协议渠道（zai 等）：注入 Claude Code 同款 thinking
     # 体（智谱 Anthropic 兼容端点直接接受）。5.2/5.3 同时传 output_config.effort；
-    # 老家族保持原有行为。不覆盖 temperature（智谱无 Claude
-    # manual thinking 的 temp=1 约束）。
+    # 老家族保持原有行为。显式 disabled 时发 {"type": "disabled"} 关闭默认思考。
     if _is_zhipu_thinking_model(name):
+        if disabled:
+            return {"type": "disabled"}, None, None
         glm_thinking: dict[str, Any] = {"type": "enabled"}
         glm_thinking["budget_tokens"] = thinking.get("budget_tokens") or 1024
         return glm_thinking, _resolve_glm_effort(name, thinking), None
@@ -187,7 +204,7 @@ def _resolve_anthropic_thinking(
     version = _version_tuple(match)
 
     if version[0] >= 5 or version >= (4, 7):
-        level = str(thinking.get("level") or "low")
+        level = "low" if disabled else str(thinking.get("level") or "low")
         effort = _EFFORT_BY_LEVEL.get(level, "low")
         # Newest models reject non-default sampling parameters outright, and
         # CC-Max style relays reject the temperature field itself — omit it.
@@ -197,6 +214,8 @@ def _resolve_anthropic_thinking(
         # on 4.7+/Sonnet 5 — no verified combination, send nothing.
         return None, None, None
     if (3, 7) <= version <= (4, 5):
+        if disabled:
+            return None, None, None
         manual: dict[str, Any] = {"type": "enabled"}
         # Anthropic 对 enabled thinking 强制要求 budget_tokens（>=1024）
         manual["budget_tokens"] = thinking.get("budget_tokens") or 1024
@@ -216,6 +235,8 @@ def _resolve_gemini_thinking_level(
     match = _GEMINI_VERSION_RE.search(model_name.lower())
     if match is None or _version_tuple(match) < (2, 5):
         return None
+    if _is_thinking_disabled(thinking):
+        return "low"
     level = str(thinking.get("level") or "medium")
     return _EFFORT_BY_LEVEL.get(level, "medium")
 

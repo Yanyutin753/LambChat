@@ -2,7 +2,7 @@
 -- 慢 SQL Top8：平均执行 >20ms（排除 pg_stat_statements 自身与巡检语句）
 SELECT round(total_exec_time::numeric, 0) AS total_ms,
        round(mean_exec_time::numeric, 1) AS mean_ms,
-       round((mean_blk_read_time + mean_blk_write_time)::numeric, 1) AS io_ms,
+       round(((shared_blk_read_time + shared_blk_write_time) / GREATEST(calls, 1))::numeric, 1) AS io_ms,
        calls,
        left(regexp_replace(query, '[\s\n\r]+', ' ', 'g'), 90) AS query
 FROM pg_stat_statements

@@ -1409,3 +1409,59 @@ def test_shared_download_uses_daemon_shared_root_from_selected_directory(tmp_pat
     exec(compile(script, "download", "exec"), {})
     assert (shared / "image.jpg").read_bytes() == b"image"
     assert not (selected.parent / ".shared").exists()
+
+
+def test_classify_download_failure_recognizes_sandbox_timeout() -> None:
+    assert upload_url_tool._classify_download_failure("timeout: exceeded 120s") == "timeout"
+    assert (
+        upload_url_tool._classify_download_failure("TimeoutError: Download timed out") == "timeout"
+    )
+
+
+def test_sandbox_download_command_sets_user_agent_and_enforces_timeout(
+    tmp_path, monkeypatch
+) -> None:
+    import io
+    import urllib.request
+
+    captured: dict[str, object] = {}
+
+    def fake_urlopen(req, timeout=None):
+        captured["req"] = req
+        captured["timeout"] = timeout
+        return io.BytesIO(b"ok")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    target = tmp_path / "out.bin"
+    script = _download_script(
+        upload_url_tool._sandbox_download_command(
+            "https://example.com/a.bin", str(target), timeout=20
+        )
+    )
+    exec(compile(script, "download", "exec"), {})
+    assert target.read_bytes() == b"ok"
+    assert isinstance(captured["req"], urllib.request.Request)
+    assert captured["req"].get_header("User-agent")
+    assert captured["timeout"] == 15
+
+
+@pytest.mark.asyncio
+async def test_upload_url_to_sandbox_passes_bounded_timeout_to_aexecute() -> None:
+    timeouts: list[int | None] = []
+
+    class _TimeoutRecordingBackend:
+        async def aexecute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+            timeouts.append(timeout)
+            return ExecuteResponse(output="LAMBCHAT_DOWNLOAD_OK 1", exit_code=0)
+
+    result = json.loads(
+        await upload_url_tool.upload_url_to_sandbox.coroutine(
+            url="https://files.example.com/external.png",
+            file_path="/workspace/s1/external.png",
+            runtime=_Runtime(_TimeoutRecordingBackend()),
+        )
+    )
+
+    assert result["success"] is True
+    assert len(timeouts) == 1
+    assert timeouts[0] is not None and timeouts[0] <= 35

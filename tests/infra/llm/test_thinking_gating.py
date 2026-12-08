@@ -528,3 +528,41 @@ def test_model_supports_thinking_deepseek_families() -> None:
     assert model_supports_thinking("deepseek", "deepseek-flash") is True
     assert model_supports_thinking("deepseek", "deepseek-v4-pro") is True
     assert model_supports_thinking("deepseek", "deepseek-chat") is False
+
+
+def test_disabled_thinking_explicitly_disables_glm_across_protocols() -> None:
+    from langchain_core.messages import HumanMessage
+
+    disabled = {"type": "disabled"}
+    for name in ("glm-5.3", "glm-5.3-flash", "glm-4.6"):
+        zai_model = _anthropic_model(name, disabled, provider="zai")
+        payload = zai_model._get_request_payload([HumanMessage(content="extract json")])
+        assert payload["thinking"] == {"type": "disabled"}, name
+        assert "output_config" not in payload
+        assert zai_model.temperature == 0.7
+
+        openai_model = _openai_model("zhipu", name, disabled)
+        assert openai_model.extra_body["thinking"] == {"type": "disabled"}, name
+        assert openai_model.reasoning_effort is None
+
+
+def test_disabled_thinking_minimizes_or_omits_other_families_safely() -> None:
+    disabled = {"type": "disabled"}
+
+    # Claude 3.7-4.5: omit thinking and keep caller temperature
+    manual_claude = _anthropic_model("claude-sonnet-4-5", disabled, temperature=0.1)
+    assert manual_claude.thinking is None
+    assert manual_claude.temperature == 0.1
+
+    # Claude 4.7+/5: omit temperature and use lowest supported effort
+    effort_claude = _anthropic_model("claude-opus-5", disabled, temperature=0.1)
+    assert effort_claude.thinking is None
+    assert effort_claude.reasoning_effort == "low"
+    assert effort_claude.temperature is None
+
+    # OpenAI / xAI / DeepSeek V4 / Gemini 2.5+: lowest supported effort
+    assert _openai_model("openai", "gpt-5.5", disabled).reasoning_effort == "low"
+    assert _openai_model("xai", "grok-4.6", disabled).reasoning_effort == "low"
+    assert _openai_model("deepseek", "deepseek-v4-pro", disabled).reasoning_effort == "low"
+    assert _google_model("gemini-2.5-flash", disabled).thinking_level == "low"
+    assert _anthropic_model("deepseek-v4-pro", disabled, provider="anthropic").thinking is None

@@ -45,3 +45,24 @@ def test_unrelated_records_pass_through_untouched():
     assert gate.filter(_record("Some other warning")) is True
     assert gate.filter(_record("Some other warning")) is True
     assert gate.filter(_record("Rate limit exceeded")) is True
+
+
+def test_setup_logging_quiets_noisy_http_and_oss_clients():
+    from src.infra.logging.config import setup_logging
+
+    root_logger = logging.getLogger()
+    saved_handlers = list(root_logger.handlers)
+    saved_root_level = root_logger.level
+    noisy_names = ("httpx", "httpx2", "httpcore", "urllib3", "asyncio", "oss2")
+    saved_levels = {name: logging.getLogger(name).level for name in noisy_names}
+    try:
+        setup_logging()
+        for name in noisy_names:
+            assert logging.getLogger(name).level == logging.WARNING, name
+    finally:
+        root_logger.handlers.clear()
+        for handler in saved_handlers:
+            root_logger.addHandler(handler)
+        root_logger.setLevel(saved_root_level)
+        for name, level in saved_levels.items():
+            logging.getLogger(name).setLevel(level)
