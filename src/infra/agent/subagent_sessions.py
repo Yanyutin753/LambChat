@@ -11,7 +11,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated, Any, NotRequired
+from typing import Annotated, Any, NotRequired, cast
 
 from langchain.agents.middleware.types import AgentMiddleware, AgentState, PrivateStateAttr
 from langchain_core.callbacks.manager import adispatch_custom_event
@@ -51,7 +51,9 @@ class SubagentInboxMiddleware(AgentMiddleware):
     async def abefore_model(self, state, runtime):
         # The previous tool batch is now committed to the graph checkpoint.
         self.sessions.completed_tools.pop(self.subagent_id, None)
-        messages = self.sessions.drain(self.subagent_id, state.get("messages", []))
+        messages = self.sessions.drain(
+            self.subagent_id, state.get("messages", []), state.get("_archived_mail_ids", ())
+        )
         return {"messages": messages} if messages else None
 
     async def awrap_tool_call(self, request, handler):
@@ -167,8 +169,8 @@ class SubagentSessions:
                 pass
         return {"subagent_id": subagent_id, "submission_id": message_id, "status": "queued"}
 
-    def drain_parent(self, history: list[Any]) -> list[HumanMessage]:
-        seen = {message.id for message in history}
+    def drain_parent(self, history: list[Any], archived_ids=()) -> list[HumanMessage]:
+        seen = {message.id for message in history}.union(archived_ids)
         messages = []
         for subagent_id, record in self.records.items():
             for item in record.pop("parent_messages", []):
@@ -189,9 +191,9 @@ class SubagentSessions:
         self.parent_mail.clear()
         return messages
 
-    def drain(self, subagent_id: str, history: list[Any]) -> list[HumanMessage]:
+    def drain(self, subagent_id: str, history: list[Any], archived_ids=()) -> list[HumanMessage]:
         pending = self.records[subagent_id].pop("pending", [])
-        seen = {message.id for message in history}
+        seen = {message.id for message in history}.union(archived_ids)
         return [
             HumanMessage(content=item["content"], id=item["id"])
             for item in pending
@@ -293,11 +295,19 @@ class SubagentSessions:
                     return self.result(subagent_id)
                 if self._pause_uncertain_execution(subagent_id, snapshot):
                     return self.result(subagent_id)
-                initial_state = initial_state or {}
-                messages = [
-                    *(initial_state.get("messages", []) if role in self.fork_types else []),
-                    HumanMessage(content=description),
-                ]
+                initial_state = dict(initial_state or {})
+                event = initial_state.pop("_summarization_event", None)
+                inherited = initial_state.get("messages", []) if role in self.fork_types else []
+                if inherited and isinstance(event, dict):
+                    from deepagents.middleware.summarization import (
+                        SummarizationEvent,
+                        SummarizationMiddleware,
+                    )
+
+                    inherited = SummarizationMiddleware._apply_event_to_messages(
+                        inherited, cast(SummarizationEvent, event)
+                    )
+                messages = [*inherited, HumanMessage(content=description)]
                 graph_input = None if snapshot.values else {**initial_state, "messages": messages}
                 if graph_input is not None:
                     # Persist the assignment before returning a background ID or accepting cancellation.
