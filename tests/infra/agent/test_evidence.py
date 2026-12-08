@@ -1281,7 +1281,7 @@ async def test_evidence_middleware_emits_delta_only_and_skips_noop_checkpoint_wr
     model_update = await middleware.abefore_model(
         {"evidence": list(stale_history), "messages": [existing_snapshot]}, SimpleNamespace()
     )
-    assert model_update is None
+    assert model_update == {}
 
     async def read_handler(req):
         return ToolMessage(content="fresh", tool_call_id=req.tool_call["id"])

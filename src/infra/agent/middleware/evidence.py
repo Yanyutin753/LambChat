@@ -180,7 +180,7 @@ class EvidenceMiddleware(AgentMiddleware):
                     additional_kwargs={"lambchat_evidence_snapshot": True},
                 )
             ]
-        return update or None
+        return update
 
     async def awrap_tool_call(self, request, handler):
         call = request.tool_call
