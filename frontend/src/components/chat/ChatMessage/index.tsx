@@ -56,7 +56,10 @@ import { ModelIconImg } from "../../agent/modelIcon.tsx";
 import { resolveAssistantIdentityDisplay } from "../../agent/agentCatalog";
 import { useAgentDisplayCatalog } from "../../agent/agentDisplayCatalog";
 import { shouldCloseTokenDetailsPopover } from "./tokenDetailsPopoverGuards";
-import { resolveTokenUsageModelDetails } from "./tokenUsageModel";
+import {
+  resolveTokenUsageModelList,
+  type TokenUsageModelDetails,
+} from "./tokenUsageModel";
 import {
   buildCostDetailRows,
   formatCostDetailRow,
@@ -109,23 +112,20 @@ interface ChatMessageProps {
 }
 
 // Token usage statistics button component - ChatGPT style
-function TokenDetailsButton({
+export function TokenDetailsButton({
   tokenUsage,
   duration,
   timestamp,
   modelDetails,
+  modelList,
   fxRates,
   language,
 }: {
   tokenUsage?: TokenUsagePart;
   duration?: number;
   timestamp?: Date;
-  modelDetails?: {
-    name: string;
-    value: string;
-    provider?: string;
-    icon?: string;
-  } | null;
+  modelDetails?: TokenUsageModelDetails | null;
+  modelList?: TokenUsageModelDetails[];
   fxRates?: FxRatesDoc | null;
   language?: string;
 }) {
@@ -134,6 +134,12 @@ function TokenDetailsButton({
   const [costExpanded, setCostExpanded] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
+  const resolvedModels =
+    modelList && modelList.length > 0
+      ? modelList
+      : modelDetails
+        ? [modelDetails]
+        : [];
   // 正缓存率仅使用服务端认证的 inclusive input。
   const cacheRate = tokenUsage
     ? cacheHitRateFromTokens(
@@ -169,7 +175,11 @@ function TokenDetailsButton({
     showDetails,
     (rect) => {
       const popupHeight = popupRef.current?.offsetHeight ?? 300;
-      const popupWidth = Math.min(popupRef.current?.offsetWidth ?? 280, 360);
+      const maxPopupWidth = Math.max(0, window.innerWidth - 16);
+      const popupWidth = Math.min(
+        popupRef.current?.offsetWidth ?? 280,
+        maxPopupWidth,
+      );
       const spaceAbove = rect.top;
       const spaceBelow = window.innerHeight - rect.bottom;
       const flipBelow = spaceAbove < popupHeight + 8 && spaceBelow > spaceAbove;
@@ -192,7 +202,7 @@ function TokenDetailsButton({
         top,
       };
     },
-    costExpanded,
+    `${costExpanded}:${resolvedModels.length}`,
   );
 
   // Close details when clicking outside
@@ -241,16 +251,15 @@ function TokenDetailsButton({
             ref={popupRef}
             style={popupStyle}
             className={clsx(
-              "z-[300] min-w-[150px] max-w-[calc(100vw-1rem)] w-auto p-3 rounded-lg shadow-lg",
+              "z-[300] min-w-[150px] max-w-[min(22rem,calc(100vw-1rem))] max-h-[calc(100vh-1rem)] overflow-y-auto w-auto p-3 rounded-lg shadow-lg",
               "bg-theme-bg-card",
               "border border-theme-border",
-              "whitespace-nowrap",
             )}
           >
             <div className="text-12 space-y-1.5">
               {tokenUsage && (
                 <>
-                  <div className="flex justify-between gap-4 text-sky-600 dark:text-sky-400">
+                  <div className="flex justify-between gap-4 whitespace-nowrap text-sky-600 dark:text-sky-400">
                     <span className="text-theme-text-secondary">
                       {t("chat.message.tokenInput")}
                     </span>
@@ -258,7 +267,7 @@ function TokenDetailsButton({
                       {formatUsageTokenCount(tokenUsage, "input_tokens")} tokens
                     </span>
                   </div>
-                  <div className="flex justify-between gap-4 text-violet-600 dark:text-violet-400">
+                  <div className="flex justify-between gap-4 whitespace-nowrap text-violet-600 dark:text-violet-400">
                     <span className="text-theme-text-secondary">
                       {t("chat.message.tokenOutput")}
                     </span>
@@ -268,7 +277,7 @@ function TokenDetailsButton({
                     </span>
                   </div>
                   {(tokenUsage.cache_creation_tokens ?? 0) > 0 && (
-                    <div className="flex justify-between gap-4 text-emerald-600 dark:text-emerald-400">
+                    <div className="flex justify-between gap-4 whitespace-nowrap text-emerald-600 dark:text-emerald-400">
                       <span className="text-theme-text-secondary">
                         {t("chat.message.tokenCacheCreation")}
                       </span>
@@ -282,7 +291,7 @@ function TokenDetailsButton({
                     </div>
                   )}
                   {
-                    <div className="flex justify-between gap-4 text-fuchsia-600 dark:text-fuchsia-400">
+                    <div className="flex justify-between gap-4 whitespace-nowrap text-fuchsia-600 dark:text-fuchsia-400">
                       <span className="text-theme-text-secondary">
                         {t("chat.message.tokenCacheRate")}
                       </span>
@@ -299,7 +308,7 @@ function TokenDetailsButton({
                     </p>
                   )}
                   {(tokenUsage.cache_read_tokens ?? 0) > 0 && (
-                    <div className="flex justify-between gap-4 text-pink-600 dark:text-pink-400">
+                    <div className="flex justify-between gap-4 whitespace-nowrap text-pink-600 dark:text-pink-400">
                       <span className="text-theme-text-secondary">
                         {t("chat.message.tokenCacheRead")}
                       </span>
@@ -309,7 +318,7 @@ function TokenDetailsButton({
                       </span>
                     </div>
                   )}
-                  <div className="flex justify-between gap-4 border-t border-theme-border pt-1.5 mt-1.5 text-amber-600 dark:text-amber-400">
+                  <div className="flex justify-between gap-4 whitespace-nowrap border-t border-theme-border pt-1.5 mt-1.5 text-amber-600 dark:text-amber-400">
                     <span className="text-theme-text-secondary">
                       {t("chat.message.tokenTotal")}
                     </span>
@@ -319,7 +328,7 @@ function TokenDetailsButton({
                   </div>
                   {tokenUsage && (
                     <div className="border-t border-theme-border pt-1.5 mt-1.5 space-y-1.5">
-                      <div className="flex items-center justify-between gap-4 text-amber-600 dark:text-amber-400">
+                      <div className="flex items-center justify-between gap-4 whitespace-nowrap text-amber-600 dark:text-amber-400">
                         <Tooltip content={t("chat.message.costDetail")}>
                           <button
                             type="button"
@@ -363,7 +372,7 @@ function TokenDetailsButton({
                           return (
                             <div
                               key={row.key}
-                              className="flex justify-between gap-4"
+                              className="flex justify-between gap-4 whitespace-nowrap"
                             >
                               <span className="text-theme-text-secondary">
                                 {costRowLabels[row.key]}
@@ -384,7 +393,7 @@ function TokenDetailsButton({
                 </>
               )}
               {duration && (
-                <div className="flex justify-between gap-4 border-t border-theme-border pt-1.5 mt-1.5">
+                <div className="flex justify-between gap-4 whitespace-nowrap border-t border-theme-border pt-1.5 mt-1.5">
                   <span className="text-theme-text-secondary">
                     {t("chat.message.duration")}
                   </span>
@@ -393,24 +402,55 @@ function TokenDetailsButton({
                   </span>
                 </div>
               )}
-              {modelDetails && (
-                <div className="flex justify-between gap-4 border-t border-theme-border pt-1.5 mt-1.5">
-                  <span className="text-theme-text-secondary">
+              {resolvedModels.length === 1 && (
+                <div className="flex items-start justify-between gap-4 border-t border-theme-border pt-1.5 mt-1.5">
+                  <span className="shrink-0 whitespace-nowrap text-theme-text-secondary">
                     {t("chat.message.model")}
                   </span>
-                  <span className="flex items-center gap-1.5 text-theme-text font-medium">
-                    <ModelIconImg
-                      model={modelDetails.value}
-                      provider={modelDetails.provider}
-                      icon={modelDetails.icon}
-                      size={16}
-                    />
-                    <span>{modelDetails.name}</span>
+                  <span className="min-w-0 flex items-start justify-end gap-1.5 text-right text-theme-text font-medium whitespace-normal">
+                    <span className="shrink-0">
+                      <ModelIconImg
+                        model={resolvedModels[0].value}
+                        provider={resolvedModels[0].provider}
+                        icon={resolvedModels[0].icon}
+                        size={16}
+                      />
+                    </span>
+                    <span className="min-w-0 leading-4 [overflow-wrap:anywhere]">
+                      {resolvedModels[0].name}
+                    </span>
                   </span>
                 </div>
               )}
+              {resolvedModels.length > 1 && (
+                <div className="border-t border-theme-border pt-1.5 mt-1.5 space-y-1">
+                  <div className="text-theme-text-secondary">
+                    {t("chat.message.model")}
+                  </div>
+                  <ul className="space-y-1">
+                    {resolvedModels.map((item) => (
+                      <li
+                        key={`${item.provider ?? ""}:${item.value}:${item.name}`}
+                        className="flex min-w-0 items-start gap-1.5 text-theme-text font-medium whitespace-normal"
+                      >
+                        <span className="shrink-0">
+                          <ModelIconImg
+                            model={item.value}
+                            provider={item.provider}
+                            icon={item.icon}
+                            size={16}
+                          />
+                        </span>
+                        <span className="min-w-0 flex-1 leading-4 [overflow-wrap:anywhere]">
+                          {item.name}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {timestamp && (
-                <div className="flex justify-between gap-4 border-t border-theme-border pt-1.5 mt-1.5">
+                <div className="flex justify-between gap-4 whitespace-nowrap border-t border-theme-border pt-1.5 mt-1.5">
                   <span className="text-theme-text-secondary">
                     {t("chat.message.startTime")}
                   </span>
@@ -653,9 +693,10 @@ export const ChatMessage = memo(function ChatMessage({
   const isUser = message.role === "user";
   const isStreaming = message.isStreaming && !message.content;
   const [isForking, setIsForking] = useState(false);
-  const modelDetails = resolveTokenUsageModelDetails({
+  const modelList = resolveTokenUsageModelList({
     modelId: message.tokenUsage?.model_id,
     model: message.tokenUsage?.model,
+    actualModels: message.tokenUsage?.actual_models,
     availableModels,
   });
   // 普通 agent 的名称/头像跟随当前目录解析，历史消息不再被 run 提交时的
@@ -1025,7 +1066,7 @@ export const ChatMessage = memo(function ChatMessage({
                 tokenUsage={message.tokenUsage}
                 duration={message.duration}
                 timestamp={message.timestamp}
-                modelDetails={modelDetails}
+                modelList={modelList}
                 fxRates={fxRates}
                 language={i18n.language}
               />
