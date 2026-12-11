@@ -132,11 +132,18 @@ async def websocket_endpoint(
         next_auth_check = monotonic() + 15
         while True:
             try:
-                await asyncio.wait_for(
+                raw_message = await asyncio.wait_for(
                     websocket.receive_text(), timeout=max(0, next_auth_check - monotonic())
                 )
             except TimeoutError:
-                pass
+                raw_message = None
+            if raw_message is not None:
+                try:
+                    parsed = json.loads(raw_message)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict) and parsed.get("type") == "ping":
+                    await websocket.send_text('{"type":"pong"}')
             if monotonic() < next_auth_check:
                 continue
             try:

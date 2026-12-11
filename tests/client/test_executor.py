@@ -395,3 +395,26 @@ def test_spawn_env_defaults_pythonioencoding_utf8(tmp_path):
 def test_spawn_env_user_overrides_pythonioencoding(tmp_path):
     env = Executor(tmp_path)._spawn_env(Path("/w"), env_extra={"PYTHONIOENCODING": "cp936"})
     assert env["PYTHONIOENCODING"] == "cp936"
+
+
+def test_execute_cancels_and_kills_subprocess_tree_when_cancel_event_is_set(tmp_path):
+    import threading
+    import time
+
+    cancel_event = threading.Event()
+    timer = threading.Timer(0.15, cancel_event.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        result = Executor(tmp_path).execute(
+            "sleep 30",
+            "/workspace/s1",
+            timeout=30.0,
+            cancel_event=cancel_event,
+        )
+    finally:
+        timer.cancel()
+    elapsed = time.monotonic() - started
+    assert elapsed < 3.0
+    assert result["status"] == "error"
+    assert result["error"] == "cancelled"

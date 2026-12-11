@@ -3,6 +3,8 @@ import { authFetch } from "../fetch";
 import { versionApi } from "../version";
 import { authApi } from "../auth";
 import { scheduledTaskApi } from "../scheduledTask";
+import { sandboxApi, sandboxApiMachines } from "../sandbox";
+import { sessionApi } from "../session";
 
 vi.mock("../tokenManager", () => ({
   getValidAccessToken: async () => "test-token",
@@ -76,6 +78,11 @@ test.each([
   ["schedule refresh", () => scheduledTaskApi.listBySession("chat-1")],
   ["schedule save", () => scheduledTaskApi.update("task-1", { name: "Retry" })],
   ["schedule action", () => scheduledTaskApi.runNow("task-1")],
+  ["sandbox status", () => sandboxApi.getStatus()],
+  ["sandbox machines", () => sandboxApiMachines.listMachines()],
+  ["session get", () => sessionApi.get("chat-1")],
+  ["session status", () => sessionApi.getStatus("chat-1", "run-1")],
+  ["chat submit", () => sessionApi.submitChat("agent-1", "hello", "chat-1")],
 ])("%s cannot wait indefinitely for a response", async (_name, request) => {
   vi.useFakeTimers();
   vi.stubGlobal(

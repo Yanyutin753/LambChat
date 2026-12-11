@@ -2316,3 +2316,140 @@ async def test_real_http_lost_receipts_keep_channel_processing_without_reexecuti
     assert [body["stage"] for body in first] == ["ack", "ack", "done", "done"]
     assert first[0] == first[1] and first[2] == first[3]
     assert any(path.endswith("/next") and body["stage"] == "done" for path, body in receipts)
+
+
+async def test_live_channel_clean_eof_cancels_in_flight_calls_instead_of_blocking_reconnect(
+    monkeypatch, tmp_path
+):
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def blocked(client, call, **kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    class LiveCalls:
+        cancel_on_eof = True
+
+        def __init__(self) -> None:
+            self._yielded = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self) -> ToolCall:
+            if not self._yielded:
+                self._yielded = True
+                return _call("long-running")
+            await started.wait()
+            raise StopAsyncIteration
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(daemon_module, "_process_call", blocked)
+    with pytest.raises(TransportError):
+        await asyncio.wait_for(
+            daemon_module._handle_channel(
+                FakeClient(),
+                LiveCalls(),
+                cfg=_cfg(data_root=tmp_path),
+                executor=FakeExecutor(),
+                auditor=MemoryAuditor(),
+            ),
+            timeout=1.0,
+        )
+    assert cancelled.is_set()
+
+
+async def test_run_daemon_closes_call_stream_when_report_interrupted_fails():
+    closed = []
+
+    class TrackedCalls:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            closed.append(True)
+
+    class FailReportClient(FakeClient):
+        async def connect(self):
+            return {"sandbox_id": "sbx-1"}, TrackedCalls()
+
+        async def post_result(self, call_id, body):
+            raise TransportError("post failed during report_interrupted")
+
+    class SeededClient(FakeClient):
+        async def post_result(self, call_id, body):
+            if body.get("stage") == "done":
+                raise TransportError("lost done")
+            await super().post_result(call_id, body)
+
+    sleep = SleepRecorder()
+    await _run(
+        _cfg(),
+        FakeFactory([SeededClient(calls=[_call("c1")]), FailReportClient(), _terminator()]),
+        executor=FakeExecutor(),
+        auditor=MemoryAuditor(),
+        sleep=sleep,
+    )
+    assert closed == [True]
+    # First disconnect -> attempt=1 (~1s); report_interrupted failure must not reset attempt -> attempt=2 (~2s)
+    assert len(sleep.delays) == 2
+    assert sleep.delays[1] >= 1.5
+
+
+async def test_exec_cancellation_signals_executor_cancel_event(tmp_path):
+    import threading
+
+    started = threading.Event()
+    observed_cancel = threading.Event()
+
+    class CancellableExecutor(FakeExecutor):
+        def execute(
+            self,
+            command: str,
+            virtual_cwd: str,
+            timeout: float,
+            env_extra=None,
+            *,
+            detach: bool = False,
+            cancel_event: threading.Event | None = None,
+        ) -> dict:
+            started.set()
+            assert cancel_event is not None
+            if cancel_event.wait(timeout=2.0):
+                observed_cancel.set()
+            return {
+                "status": "error",
+                "stdout": "",
+                "stderr": "",
+                "exit_code": None,
+                "error": "cancelled",
+            }
+
+    task = asyncio.create_task(
+        daemon_module._process_exec_call(
+            FakeClient(),
+            _call("slow-exec", timeout=30.0),
+            session_id="s1",
+            command="sleep 30",
+            virtual_cwd="/workspace/s1",
+            started=time.monotonic(),
+            cfg=_cfg(data_root=tmp_path),
+            executor=CancellableExecutor(),
+            auditor=MemoryAuditor(),
+        )
+    )
+    await asyncio.to_thread(started.wait, 2.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await asyncio.to_thread(observed_cancel.wait, 1.0)
