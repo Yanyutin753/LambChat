@@ -36,6 +36,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -47,7 +48,16 @@ MAX_OUTPUT_BYTES = 256 * 1024
 TRUNCATED_MARK = "...[truncated]"
 
 
-def _communicate_tail(proc: subprocess.Popen, timeout: float) -> tuple[bytes, bytes]:
+class _CommandCancelledError(Exception):
+    """Raised internally when a running command is cancelled by channel teardown."""
+
+
+def _communicate_tail(
+    proc: subprocess.Popen,
+    timeout: float,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> tuple[bytes, bytes]:
     """Drain both pipes fairly, retaining only the tail and one truncation byte."""
     streams = [proc.stdout, proc.stderr]
     buffers = [bytearray(), bytearray()]
@@ -56,6 +66,8 @@ def _communicate_tail(proc: subprocess.Popen, timeout: float) -> tuple[bytes, by
         os.set_blocking(fd, False)
     deadline = time.monotonic() + timeout
     while active or proc.poll() is None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise _CommandCancelledError()
         if time.monotonic() >= deadline:
             raise subprocess.TimeoutExpired(
                 proc.args, timeout, output=bytes(buffers[0]), stderr=bytes(buffers[1])
@@ -73,6 +85,8 @@ def _communicate_tail(proc: subprocess.Popen, timeout: float) -> tuple[bytes, by
             buffers[index].extend(chunk)
             del buffers[index][: -(MAX_OUTPUT_BYTES + 1)]
         if not progressed:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _CommandCancelledError()
             time.sleep(min(0.01, max(0, deadline - time.monotonic())))
     for stream in streams:
         if stream is not None:
@@ -336,6 +350,7 @@ class Executor:
         env_extra: dict[str, str] | None = None,
         *,
         detach: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> dict:
         """执行 command，返回 {status, stdout, stderr, exit_code, error}。
 
@@ -352,7 +367,9 @@ class Executor:
         # 之后任意会话的重定向 `$LAMBCHAT_SHARED/…` 不会再因目录缺失而失败。
         (self._data_root / ".shared").mkdir(parents=True, exist_ok=True)
         if plat.is_windows():
-            return self._execute_windows(command, workspace, timeout, env_extra, detach=detach)
+            return self._execute_windows(
+                command, workspace, timeout, env_extra, detach=detach, cancel_event=cancel_event
+            )
         proc = subprocess.Popen(
             command,
             shell=True,
@@ -363,7 +380,22 @@ class Executor:
             env=self._spawn_env(workspace, env_extra),
         )
         try:
-            stdout_b, stderr_b = _communicate_tail(proc, timeout)
+            stdout_b, stderr_b = (
+                _communicate_tail(proc, timeout, cancel_event=cancel_event)
+                if cancel_event is not None
+                else _communicate_tail(proc, timeout)
+            )
+        except _CommandCancelledError:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            _reap(proc)
+            return {
+                "status": "error",
+                "stdout": "",
+                "stderr": "",
+                "exit_code": None,
+                "error": "cancelled",
+            }
         except subprocess.TimeoutExpired as exc:
             # communicate 超时只抛异常、不杀任何进程；这里对整个进程组补 SIGKILL
             # （shell 的孙进程同组），随后关闭管道、只回收直接子进程——绝不重读
@@ -393,6 +425,8 @@ class Executor:
         workspace: Path,
         timeout: float,
         env_extra: dict[str, str] | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> dict:
         """detach 执行:不入 Job Object,exec 结束后子树存活(启动并接管)。
 
@@ -408,7 +442,11 @@ class Executor:
             env=self._spawn_env(workspace, env_extra),
         )
         try:
-            stdout_b, stderr_b = _communicate_tail(proc, timeout)
+            stdout_b, stderr_b = (
+                _communicate_tail(proc, timeout, cancel_event=cancel_event)
+                if cancel_event is not None
+                else _communicate_tail(proc, timeout)
+            )
             exit_code = proc.returncode
             return {
                 "status": "ok" if exit_code == 0 else "error",
@@ -416,6 +454,16 @@ class Executor:
                 "stderr": _tail(stderr_b),
                 "exit_code": exit_code,
                 "error": None,
+            }
+        except _CommandCancelledError:
+            proc.kill()
+            _reap(proc)
+            return {
+                "status": "error",
+                "stdout": "",
+                "stderr": "",
+                "exit_code": None,
+                "error": "cancelled",
             }
         except subprocess.TimeoutExpired:
             proc.kill()
@@ -436,6 +484,7 @@ class Executor:
         env_extra: dict[str, str] | None = None,
         *,
         detach: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> dict:
         """Windows 路径：Job Object 圈住整棵进程树（KILL_ON_JOB_CLOSE）。
 
@@ -453,7 +502,9 @@ class Executor:
         winapi = _winapi
         assert winapi is not None  # 仅经 is_windows() 分支进入（mypy 收窄）
         if detach:
-            return self._execute_windows_detached(command, workspace, timeout, env_extra)
+            return self._execute_windows_detached(
+                command, workspace, timeout, env_extra, cancel_event=cancel_event
+            )
         job = winapi.create_job_object()
         try:
             info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
@@ -483,7 +534,21 @@ class Executor:
                 _reap(proc)
                 raise
             try:
-                stdout_b, stderr_b = _communicate_tail(proc, timeout)
+                stdout_b, stderr_b = (
+                    _communicate_tail(proc, timeout, cancel_event=cancel_event)
+                    if cancel_event is not None
+                    else _communicate_tail(proc, timeout)
+                )
+            except _CommandCancelledError:
+                winapi.terminate_job_object(job, _JOB_TERMINATE_EXIT_CODE)
+                _reap(proc)
+                return {
+                    "status": "error",
+                    "stdout": "",
+                    "stderr": "",
+                    "exit_code": None,
+                    "error": "cancelled",
+                }
             except subprocess.TimeoutExpired as exc:
                 # 与 POSIX 对仗：communicate 超时不杀进程，这里击杀 Job 内全部
                 # 进程（= 进程组语义），随后关管道、回收直接子进程、不重读管道。

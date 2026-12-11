@@ -286,6 +286,19 @@ test("offline to online transition dispatches the online-changed event", async (
   detach();
 });
 
+test("browser online event triggers an immediate sandbox status refresh", async () => {
+  flushedStatus(false);
+  const detach = attachSandboxStatusStore();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.getStatus).toHaveBeenCalledTimes(1);
+
+  window.dispatchEvent(new Event("online"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.getStatus).toHaveBeenCalledTimes(2);
+
+  detach();
+});
+
 // 直接读 store 状态的探针（避免在每个用例里重复订阅样板）
 import { getSandboxStatusStoreState } from "../sandboxStatusStore";
 function getSandboxStateViaProbe() {

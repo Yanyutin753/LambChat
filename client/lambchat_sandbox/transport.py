@@ -197,7 +197,14 @@ class ChannelClient:
             headers={"Authorization": f"Bearer {self._pat}", "Accept": "text/event-stream"},
             follow_redirects=False,
         )
-        response = await cm.__aenter__()
+        handshake_timeout = _CHANNEL_CONNECT_TIMEOUT_S + _HELLO_TIMEOUT_S
+        try:
+            async with asyncio.timeout(handshake_timeout):
+                response = await cm.__aenter__()
+        except TimeoutError:
+            raise TransportError(
+                f"channel: {handshake_timeout:.0f}s 内未完成建连握手（连接疑似僵死）"
+            ) from None
         parser = _FrameParser()
         # 关键：整个连接生命周期只用这一个行生成器。hello 阶段推进它，
         # 之后把同一生成器交给 _iter_tool_calls 续读——对同一 Response 二次调用
@@ -226,31 +233,27 @@ class ChannelClient:
         except BaseException:
             await cm.__aexit__(None, None, None)
             raise
-        return hello, self._iter_tool_calls(lines, cm, parser)
+        return hello, _LiveCallStream(self._iter_tool_calls(lines, parser), cm)
 
     async def _iter_tool_calls(
         self,
         lines: AsyncIterator[str],
-        cm: _StreamCM,
         parser: _FrameParser,
     ) -> AsyncIterator[ToolCall]:
-        try:
-            async for line in lines:
-                frame = parser.feed(line)
-                if frame is None or frame.event != "tool_call":
+        async for line in lines:
+            frame = parser.feed(line)
+            if frame is None or frame.event != "tool_call":
+                continue
+            data = _parse_json_object(frame.data)
+            if data is not None:
+                # A registered device must never accept an unscoped legacy command.
+                if self._machine_id and data.get("machine_id") != self._machine_id:
                     continue
-                data = _parse_json_object(frame.data)
-                if data is not None:
-                    # A registered device must never accept an unscoped legacy command.
-                    if self._machine_id and data.get("machine_id") != self._machine_id:
-                        continue
-                    if not self._machine_id and data.get("machine_id", "legacy") != "legacy":
-                        continue
-                call = _parse_tool_call(frame.data)
-                if call is not None:
-                    yield call
-        finally:
-            await cm.__aexit__(None, None, None)
+                if not self._machine_id and data.get("machine_id", "legacy") != "legacy":
+                    continue
+            call = _parse_tool_call(frame.data)
+            if call is not None:
+                yield call
 
     async def control_active(self, session_id: str, run_id: str) -> bool:
         response = await self._client.get(
@@ -456,6 +459,38 @@ def _parse_tool_call(data: str) -> ToolCall | None:
     except (TypeError, ValueError):
         return None
     return ToolCall(call_id=call_id, op=op, payload=payload, timeout=timeout)
+
+
+class _LiveCallStream:
+    """Wraps a live SSE tool_call stream with idempotent close and EOF-cancellation marker."""
+
+    cancel_on_eof = True
+
+    def __init__(self, inner: AsyncIterator[ToolCall], cm: _StreamCM) -> None:
+        self._inner = inner
+        self._cm = cm
+        self._closed = False
+
+    def __aiter__(self) -> AsyncIterator[ToolCall]:
+        return self
+
+    async def __anext__(self) -> ToolCall:
+        try:
+            return await self._inner.__anext__()
+        except BaseException:
+            await self.aclose()
+            raise
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        aclose = getattr(self._inner, "aclose", None)
+        try:
+            if callable(aclose):
+                await aclose()
+        finally:
+            await self._cm.__aexit__(None, None, None)
 
 
 class _StreamStatusGuard:

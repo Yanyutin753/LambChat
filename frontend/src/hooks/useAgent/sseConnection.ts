@@ -206,6 +206,9 @@ export async function connectToSSE(
     connectionAbortController.abort();
   };
 
+  if (lastStreamActivityAtRef) {
+    lastStreamActivityAtRef.current = Date.now();
+  }
   setConnectionStatus("connecting");
   retryCountRef.current = 0;
 
