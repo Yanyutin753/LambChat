@@ -32,9 +32,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import signal
 import sys
+import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -194,10 +196,11 @@ async def run_daemon(
                 await _silently_close(client)
                 client = None
             client = factory()
+            calls: AsyncIterator[ToolCall] | None = None
             try:
                 hello, calls = await client.connect()
-                attempt = 0  # 连接建立（收到 hello）即清零退避
                 await dedupe.report_interrupted(client)
+                attempt = 0  # 连接建立且中断调用上报完成后清零退避
                 print(f"[sandbox] 已连接 {cfg.server_url}（hello={hello}），等待任务…", flush=True)
                 await _handle_channel(
                     client,
@@ -232,6 +235,9 @@ async def run_daemon(
                     file=sys.stderr,
                     flush=True,
                 )
+            finally:
+                if calls is not None:
+                    await _silently_aclose(calls)
             attempt += 1
             # 保留当前 client（流已关但 httpx 连接池可用）跨退避窗口：取消时仍能 post_offline
             await sleep_fn(backoff_delay(attempt))
@@ -249,6 +255,7 @@ async def _handle_channel(
     executor: Executor,
     auditor: Auditor,
     dedupe: _CallDedupe | None = None,
+    cancel_on_eof: bool = False,
 ) -> None:
     """Keep receiving while commands run; serialize dependent file and desktop operations."""
     pending: dict[asyncio.Task[None], tuple[ToolCall, Path | None]] = {}
@@ -360,6 +367,13 @@ async def _handle_channel(
                 pending[group.create_task(process(call, dependencies))] = (call, key)
                 # Let scheduled calls pin dedupe IDs and start before consuming another buffered frame.
                 await asyncio.sleep(0)
+            if (cancel_on_eof or getattr(calls, "cancel_on_eof", False)) and any(
+                not task.done() for task in pending
+            ):
+                # Clean SSE EOF means the server/proxy closed the channel and marked the machine
+                # offline; cancel in-flight tasks immediately instead of staying offline until
+                # long-running commands/transfers drain.
+                raise TransportError("SSE 通道已关闭")
     except ExceptionGroup as exc:
         # Preserve the reconnect loop's fatal auth/version handling.
         errors = exc.exceptions
@@ -379,7 +393,8 @@ async def _handle_channel(
             control.paused = True
             await control.finish("disconnected")
         else:
-            await _CUA_WORKER.close()
+            with contextlib.suppress(Exception):
+                await _CUA_WORKER.close()
 
 
 def _transfer_path(call: ToolCall, cfg: SandboxConfig) -> Path | None:
@@ -554,7 +569,9 @@ async def _process_exec_call(
         return
 
     finished = asyncio.Event()
+    cancel_event = threading.Event()
     watchdog = asyncio.create_task(_exec_ack_watchdog(client, call.call_id, finished))
+    completed = False
     try:
         result = await asyncio.to_thread(
             _execute,
@@ -564,8 +581,12 @@ async def _process_exec_call(
             effective,
             _sanitize_env(call.payload),
             detach=bool(call.payload.get("detach")),
+            cancel_event=cancel_event,
         )
+        completed = True
     finally:
+        if not completed:
+            cancel_event.set()
         finished.set()
         watchdog.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -963,6 +984,16 @@ def _sanitize_env(payload: dict) -> dict[str, str] | None:
     return {str(k): v for k, v in raw.items() if isinstance(v, str)}
 
 
+def _supports_cancel_event(executor: Executor) -> bool:
+    try:
+        sig = inspect.signature(executor.execute)
+    except (TypeError, ValueError):
+        return False
+    return "cancel_event" in sig.parameters or any(
+        param.kind is inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+    )
+
+
 def _execute(
     executor: Executor,
     command: str,
@@ -971,11 +1002,21 @@ def _execute(
     env_extra: dict[str, str] | None = None,
     *,
     detach: bool = False,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """执行并保证返回 done 契约 dict：executor 异常（如非法 cwd 的 ExecutorError）
     收敛为 ``status=error`` 的结果而非断连。"""
     effective = timeout if timeout > 0 else DEFAULT_EXEC_TIMEOUT_S
     try:
+        if cancel_event is not None and _supports_cancel_event(executor):
+            return executor.execute(
+                command,
+                virtual_cwd,
+                effective,
+                env_extra,
+                detach=detach,
+                cancel_event=cancel_event,
+            )
         return executor.execute(command, virtual_cwd, effective, env_extra, detach=detach)
     except Exception as exc:  # noqa: BLE001 - 单条命令失败不拖垮通道
         return {"status": "error", "stdout": "", "stderr": "", "exit_code": None, "error": str(exc)}
@@ -993,6 +1034,13 @@ async def _graceful_shutdown(client: ChannelClient, auditor: Auditor) -> None:
 async def _silently_close(client: ChannelClient) -> None:
     with contextlib.suppress(Exception):
         await client.close()
+
+
+async def _silently_aclose(calls: AsyncIterator[ToolCall]) -> None:
+    aclose = getattr(calls, "aclose", None)
+    if callable(aclose):
+        with contextlib.suppress(Exception):
+            await aclose()
 
 
 def _install_sigterm_cancel() -> list:

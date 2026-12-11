@@ -916,3 +916,33 @@ async def test_result_receipt_retry_is_bounded():
     finally:
         await client.close()
     assert len(attempts) == 2
+
+
+async def test_connect_times_out_when_stream_handshake_stalls(monkeypatch):
+    from lambchat_sandbox import transport as transport_module
+
+    monkeypatch.setattr(transport_module, "_CHANNEL_CONNECT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(transport_module, "_HELLO_TIMEOUT_S", 0.05)
+
+    class StalledHandshakeTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    client = _channel_client(StalledHandshakeTransport())
+    try:
+        with pytest.raises(TransportError):
+            await asyncio.wait_for(client.connect(), timeout=1.0)
+    finally:
+        await client.close()
+
+
+async def test_connect_marks_live_call_stream_for_eof_cancellation():
+    log: list[httpx.Request] = []
+    client = _channel_client(_RealStreamTransport(log, GOOD_STREAM.encode("utf-8")))
+    try:
+        _hello, calls = await client.connect()
+        assert getattr(calls, "cancel_on_eof", False) is True
+        await calls.aclose()
+    finally:
+        await client.close()
