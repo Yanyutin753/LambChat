@@ -112,11 +112,14 @@ export async function authFetchResponse(
   return response;
 }
 
+export const DEFAULT_AUTH_FETCH_TIMEOUT_MS = 30_000;
+
 export async function authFetch<T>(
   url: string,
   options: FetchOptions & { timeoutMs?: number } = {},
 ): Promise<T> {
-  const { timeoutMs, ...requestOptions } = options;
+  const { timeoutMs = DEFAULT_AUTH_FETCH_TIMEOUT_MS, ...requestOptions } =
+    options;
   const controller = timeoutMs ? new AbortController() : null;
   const abort = () => controller?.abort(options.signal?.reason);
   if (options.signal?.aborted) abort();

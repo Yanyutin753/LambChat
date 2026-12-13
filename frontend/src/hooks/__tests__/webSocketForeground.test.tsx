@@ -172,3 +172,56 @@ test("successful authentication and unmount both release the connection deadline
   hook.unmount();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test("heartbeat detects a half-open socket when pong stops arriving and reconnects", async () => {
+  const onWsClose = vi.fn();
+  const hook = renderHook(() =>
+    useWebSocket({ userId: "owner", onWsClose }),
+  );
+  await act(async () => {});
+  const old = Socket.instances[0];
+  old.close.mockImplementation(() => {
+    old.readyState = 3;
+  });
+  act(() => old.onmessage?.({ data: '{"type":"auth:ok"}' }));
+  expect(old.send).toHaveBeenCalledWith(JSON.stringify({ type: "ping" }));
+  act(() => old.onmessage?.({ data: '{"type":"pong"}' }));
+  expect(hook.result.current.isConnected).toBe(true);
+
+  // Advance to next heartbeat interval (25s) + pong timeout (10s) without reply.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(25_000 + 10_000);
+  });
+  expect(old.close).toHaveBeenCalledOnce();
+  expect(onWsClose).toHaveBeenCalledOnce();
+  expect(hook.result.current.isConnected).toBe(false);
+
+  // Backoff triggers reconnect (1s).
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  expect(Socket.instances).toHaveLength(2);
+  hook.unmount();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("focus on an already-visible window probes a live socket and reconnects if half-open", async () => {
+  renderHook(() => useWebSocket({ userId: "owner" }));
+  await act(async () => {});
+  const old = Socket.instances[0];
+  old.close.mockImplementation(() => {
+    old.readyState = 3;
+  });
+  act(() => old.onmessage?.({ data: '{"type":"auth:ok"}' }));
+  act(() => old.onmessage?.({ data: '{"type":"pong"}' }));
+  old.send.mockClear();
+
+  act(() => window.dispatchEvent(new Event("focus")));
+  expect(old.send).toHaveBeenCalledWith(JSON.stringify({ type: "ping" }));
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000 + 1_000);
+  });
+  expect(old.close).toHaveBeenCalledOnce();
+  expect(Socket.instances).toHaveLength(2);
+});

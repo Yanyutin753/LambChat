@@ -184,6 +184,8 @@ const RECONNECT_DELAY_MULTIPLIER = 1.5;
 const MAX_AUTH_FAILURES = 3; // Switch to long interval after this many consecutive 401s
 const AUTH_FAILURE_COOLDOWN = 5 * 60 * 1000; // 5 minutes cooldown after max failures
 const CONNECTION_TIMEOUT_MS = 15_000;
+const HEARTBEAT_INTERVAL_MS = 25_000;
+const HEARTBEAT_PONG_TIMEOUT_MS = 10_000;
 
 export function useWebSocket(options: UseWebSocketOptions = {}) {
   const {
@@ -211,6 +213,14 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
   const connectionTimeoutRef = useRef<
     ReturnType<typeof setTimeout> | undefined
   >(undefined);
+  const heartbeatIntervalRef = useRef<
+    ReturnType<typeof setInterval> | undefined
+  >(undefined);
+  const heartbeatTimeoutRef = useRef<
+    ReturnType<typeof setTimeout> | undefined
+  >(undefined);
+  const pongSupportedRef = useRef(false);
+  const probeHeartbeatRef = useRef<() => void>(() => {});
   const onSessionsReadRef = useRef(onSessionsRead);
   onSessionsReadRef.current = onSessionsRead;
   const onScheduledProgressRef = useRef(onScheduledProgress);
@@ -265,6 +275,17 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
     onSessionTaskStatusRef.current = onSessionTaskStatus;
   }, [onSessionTaskStatus]);
 
+  const clearHeartbeat = useCallback(() => {
+    if (heartbeatIntervalRef.current !== undefined) {
+      clearInterval(heartbeatIntervalRef.current);
+      heartbeatIntervalRef.current = undefined;
+    }
+    if (heartbeatTimeoutRef.current !== undefined) {
+      clearTimeout(heartbeatTimeoutRef.current);
+      heartbeatTimeoutRef.current = undefined;
+    }
+  }, []);
+
   const connect = useCallback(async () => {
     const generation = connectionVersionRef.current;
     const isCurrent = () =>
@@ -285,6 +306,42 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         reconnectTimeoutRef.current = null;
         void connect();
       }, delay);
+    };
+    const dropStalledSocket = (ws: WebSocket) => {
+      if (!isCurrent() || wsRef.current !== ws) return;
+      clearTimeout(connectionTimeoutRef.current);
+      connectionTimeoutRef.current = undefined;
+      clearHeartbeat();
+      pongSupportedRef.current = false;
+      wsRef.current = null;
+      isConnectingRef.current = false;
+      setIsConnected(false);
+      try {
+        ws.close();
+      } catch (error) {
+        console.warn("[WebSocket] Failed to close stalled connection:", error);
+      }
+      scheduleReconnect();
+      onWsCloseRef.current?.();
+    };
+    const sendHeartbeatPing = (ws: WebSocket) => {
+      if (!isCurrent() || wsRef.current !== ws) return;
+      if (ws.readyState !== WebSocket.OPEN) {
+        dropStalledSocket(ws);
+        return;
+      }
+      if (heartbeatTimeoutRef.current !== undefined) return;
+      try {
+        ws.send(JSON.stringify({ type: "ping" }));
+      } catch {
+        dropStalledSocket(ws);
+        return;
+      }
+      if (!pongSupportedRef.current) return;
+      heartbeatTimeoutRef.current = setTimeout(() => {
+        heartbeatTimeoutRef.current = undefined;
+        dropStalledSocket(ws);
+      }, HEARTBEAT_PONG_TIMEOUT_MS);
     };
     // Prevent multiple simultaneous connection attempts
     if (!isCurrent() || isConnectingRef.current || isDisconnectingRef.current) {
@@ -359,18 +416,36 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
 
       ws.onmessage = (event) => {
         if (!isCurrent() || wsRef.current !== ws) return;
+        if (heartbeatTimeoutRef.current !== undefined) {
+          clearTimeout(heartbeatTimeoutRef.current);
+          heartbeatTimeoutRef.current = undefined;
+        }
         try {
           const message = JSON.parse(event.data);
+
+          if (message.type === "pong") {
+            pongSupportedRef.current = true;
+            return;
+          }
 
           if (message.type === "auth:ok") {
             clearTimeout(connectionTimeoutRef.current);
             connectionTimeoutRef.current = undefined;
+            clearHeartbeat();
+            pongSupportedRef.current = false;
             // Auth confirmed by server — now truly connected
             isConnectingRef.current = false;
             setIsConnected(true);
             reconnectAttemptRef.current = 0;
             authFailureCountRef.current = 0;
             onWsOpenRef.current?.();
+            // Probe server pong support immediately and keep checking liveness.
+            probeHeartbeatRef.current = () => sendHeartbeatPing(ws);
+            sendHeartbeatPing(ws);
+            heartbeatIntervalRef.current = setInterval(
+              () => sendHeartbeatPing(ws),
+              HEARTBEAT_INTERVAL_MS,
+            );
             console.log("[WebSocket] Auth confirmed");
             return;
           }
@@ -396,6 +471,8 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         if (!isCurrent() || wsRef.current !== ws) return;
         clearTimeout(connectionTimeoutRef.current);
         connectionTimeoutRef.current = undefined;
+        clearHeartbeat();
+        pongSupportedRef.current = false;
         console.log("[WebSocket] Disconnected:", event.code, event.reason);
         isConnectingRef.current = false;
         setIsConnected(false);
@@ -479,22 +556,9 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
 
       wsRef.current = ws;
       connectionTimeoutRef.current = setTimeout(() => {
-        if (!isCurrent() || wsRef.current !== ws) return;
         connectionTimeoutRef.current = undefined;
         // A dead native socket may never emit close; detach before retrying.
-        wsRef.current = null;
-        isConnectingRef.current = false;
-        setIsConnected(false);
-        try {
-          ws.close();
-        } catch (error) {
-          console.warn(
-            "[WebSocket] Failed to close stalled connection:",
-            error,
-          );
-        }
-        scheduleReconnect();
-        onWsCloseRef.current?.();
+        dropStalledSocket(ws);
       }, CONNECTION_TIMEOUT_MS);
     } catch (e) {
       if (!isCurrent()) return;
@@ -502,12 +566,15 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
       isConnectingRef.current = false;
       scheduleReconnect();
     }
-  }, [enabled, scope]);
+  }, [clearHeartbeat, enabled, scope]);
 
   const disconnect = useCallback(() => {
     connectionVersionRef.current += 1;
     clearTimeout(connectionTimeoutRef.current);
     connectionTimeoutRef.current = undefined;
+    clearHeartbeat();
+    pongSupportedRef.current = false;
+    probeHeartbeatRef.current = () => {};
     // Clear any pending reconnect
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
@@ -528,7 +595,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
     authFailureCountRef.current = 0;
     // Old callbacks are invalidated, so their delayed close cannot reset a new socket.
     isDisconnectingRef.current = false;
-  }, []);
+  }, [clearHeartbeat]);
 
   // Store connect/disconnect in refs to avoid deps issues
   const connectRef = useRef(connect);
@@ -574,6 +641,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
     };
     const focus = () => {
       if (wasHidden) resume();
+      else if (pongSupportedRef.current) probeHeartbeatRef.current();
     };
     const online = () => {
       if (document.visibilityState === "visible") resume();

@@ -95,6 +95,7 @@ function createReconnectContext(messages: Message[]) {
     sseGenerationRef: { current: 0 },
     isConnectingRef: { current: false },
     streamingMessageIdRef: { current: "assistant-a" },
+    lastStreamActivityAtRef: { current: null },
     reconnectTimeoutRef: { current: null },
     retryCountRef: { current: 0 },
     sessionIdRef: { current: "session-a" },
@@ -247,6 +248,26 @@ test("connecting a resumed stream restores the settled bubble's running state", 
   ]);
   await connectToSSE("session-a", "run-a", "assistant-a", ctx);
   expect(readMessages()[0].isStreaming).toBe(true);
+});
+
+test("connectToSSE stamps stream activity when entering connecting so stalled handshakes become stale", async () => {
+  mocks.getValidAccessToken.mockResolvedValueOnce("token-a");
+  mocks.fetchEventSource.mockImplementationOnce(() => new Promise(() => {}));
+  const { ctx } = createReconnectContext([
+    {
+      id: "assistant-a",
+      role: "assistant",
+      content: "",
+      timestamp: new Date(),
+      parts: [],
+      isStreaming: true,
+    },
+  ]);
+  expect(ctx.lastStreamActivityAtRef.current).toBeNull();
+  void connectToSSE("session-a", "run-a", "assistant-a", ctx);
+  await Promise.resolve();
+  expect(ctx.lastStreamActivityAtRef.current).toEqual(expect.any(Number));
+  ctx.abortControllerRef.current?.abort();
 });
 
 test("reconnect settlement finds the main assistant instead of the latest scheduled progress bubble", async () => {

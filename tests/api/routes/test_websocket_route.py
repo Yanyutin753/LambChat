@@ -130,3 +130,25 @@ async def test_client_messages_do_not_amplify_or_delay_auth_rechecks(monkeypatch
     assert socket.receive_text.await_count == 3
     assert auth.await_count == 2
     assert socket.closed == [(4001, "unauthorized")]
+
+
+@pytest.mark.asyncio
+async def test_websocket_replies_pong_to_ping_without_triggering_extra_auth_checks(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    manager = _Manager()
+    socket = _FakeWebSocket()
+    socket.receive_text = AsyncMock(
+        side_effect=['{"type":"ping"}', websocket_route.WebSocketDisconnect()]
+    )
+    clock = iter([0, 0, 1, 1])
+    monkeypatch.setattr(websocket_route, "monotonic", lambda: next(clock), raising=False)
+    monkeypatch.setattr(websocket_route, "get_ws_rate_limiter", lambda: _RateLimiter())
+    monkeypatch.setattr(websocket_route, "get_connection_manager", lambda: manager)
+    auth = AsyncMock(return_value=SimpleNamespace(sub="user-1"))
+    monkeypatch.setattr(websocket_route, "get_current_user_from_websocket", auth)
+
+    await websocket_route.websocket_endpoint(socket, token="token")
+
+    assert '{"type":"pong"}' in socket.sent_texts
+    assert auth.await_count == 1

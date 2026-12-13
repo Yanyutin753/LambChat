@@ -272,12 +272,19 @@ function onManualRefresh(): void {
   void refreshSandboxStatus();
 }
 
+function onOnline(): void {
+  if (refCount > 0) {
+    void refreshSandboxStatus();
+  }
+}
+
 export function attachSandboxStatusStore(): () => void {
   refCount += 1;
   if (refCount === 1) {
     void refreshSandboxStatus();
     startTimer();
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", onOnline);
     window.addEventListener(SANDBOX_STATUS_REFRESH_EVENT, onManualRefresh);
   }
   return () => {
@@ -285,6 +292,7 @@ export function attachSandboxStatusStore(): () => void {
     if (refCount === 0) {
       stopTimer();
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", onOnline);
       window.removeEventListener(SANDBOX_STATUS_REFRESH_EVENT, onManualRefresh);
     }
   };
