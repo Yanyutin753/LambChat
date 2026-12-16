@@ -41,8 +41,18 @@ async def complete_owned_presenter_trace(
                     "Task cancelled", error_type="CancelledError", code="task_cancelled"
                 )
             else:
+                # AppError 只带 args 时 str() 是未插值的 {{machine}} 模板原文
+                # （生产 2026-12-16：SANDBOX_MACHINE_OFFLINE 泄漏进错误事件），
+                # 与 executor 侧口径一致走 display_message；#807 同族。
+                from src.kernel.errors import AppError
+
+                message = (
+                    terminal_error.display_message
+                    if isinstance(terminal_error, AppError)
+                    else str(terminal_error) or type(terminal_error).__name__
+                )
                 event = presenter.error(
-                    str(terminal_error) or type(terminal_error).__name__,
+                    message,
                     error_type=type(terminal_error).__name__,
                 )
             await presenter.emit(event)
