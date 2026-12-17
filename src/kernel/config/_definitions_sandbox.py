@@ -230,6 +230,15 @@ SANDBOX_SETTING_DEFINITIONS: dict[str, dict] = {
         "default": True,
         "depends_on": {"key": "SANDBOX_PLATFORM", "value": "cubesandbox"},
     },
+    "CUBE_RESTART_POLICY": {
+        "type": SettingType.SELECT,
+        "category": SettingCategory.SANDBOX,
+        "subcategory": "cubesandbox",
+        "description": "settingDesc.CUBE_RESTART_POLICY",
+        "default": "OnFailure",
+        "options": ["OnFailure", "Always", "Never"],
+        "depends_on": {"key": "SANDBOX_PLATFORM", "value": "cubesandbox"},
+    },
     "BOXD_API_KEY": {
         "type": SettingType.STRING,
         "category": SettingCategory.SANDBOX,

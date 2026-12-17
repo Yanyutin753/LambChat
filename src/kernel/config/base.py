@@ -313,6 +313,7 @@ class Settings(BaseSettings):
     CUBE_REQUEST_TIMEOUT: float = 120.0
     CUBE_AUTO_PAUSE: bool = True
     CUBE_AUTO_RESUME: bool = True
+    CUBE_RESTART_POLICY: str = "OnFailure"
 
     # boxd Settings
     BOXD_API_KEY: str = ""

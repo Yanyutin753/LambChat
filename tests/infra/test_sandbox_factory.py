@@ -63,6 +63,7 @@ def test_cubesandbox_config_from_settings(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr("src.infra.sandbox.base.settings.CUBE_REQUEST_TIMEOUT", 180)
     monkeypatch.setattr("src.infra.sandbox.base.settings.CUBE_AUTO_PAUSE", True)
     monkeypatch.setattr("src.infra.sandbox.base.settings.CUBE_AUTO_RESUME", True)
+    monkeypatch.setattr("src.infra.sandbox.base.settings.CUBE_RESTART_POLICY", "Always")
 
     config = get_sandbox_config_from_settings()
 
@@ -76,6 +77,38 @@ def test_cubesandbox_config_from_settings(monkeypatch: pytest.MonkeyPatch) -> No
     assert config.request_timeout == 180
     assert config.auto_pause is True
     assert config.auto_resume is True
+    assert config.restart_policy == "Always"
+
+
+def test_sandbox_factory_create_cubesandbox_passes_restart_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from src.infra.sandbox.base import CubeSandboxConfig
+
+    captured: list[dict] = []
+
+    class _FakeSandbox:
+        sandbox_id = "cube-oom-1"
+
+        @classmethod
+        def create(cls, **kwargs):
+            captured.append(dict(kwargs))
+            return cls()
+
+    monkeypatch.setattr("cubesandbox.Sandbox", _FakeSandbox)
+    monkeypatch.setattr("cubesandbox.Config", lambda **kwargs: SimpleNamespace(**kwargs))
+
+    config = CubeSandboxConfig(
+        api_url="http://127.0.0.1:3000",
+        template="tpl-cube",
+        restart_policy="OnFailure",
+    )
+    backend = SandboxFactory.create(config)
+
+    assert backend.id == "cube-oom-1"
+    assert captured[0]["restartPolicy"] == "OnFailure"
 
 
 def test_boxd_config_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:

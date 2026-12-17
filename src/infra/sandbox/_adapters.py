@@ -5,6 +5,7 @@ plus state taxonomy constants used across the sandbox subsystem.
 """
 
 import os
+import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -49,6 +50,48 @@ RESUMABLE_STATES = {"stopped", "archived"}
 
 # CubeSandbox 已暂停或正在暂停：无需再拍 pause snapshot
 CUBE_ASLEEP_STATES = frozenset({"paused", "pausing"})
+
+# CubeSandbox v0.9.0+ 自动重启（如 OOMKilled / 崩溃）的过渡状态
+CUBE_RESTARTING_STATES = frozenset({"restarting", "backoff"})
+
+# 等待 CubeSandbox 自动冷重启完成的最大超时与轮询间隔（秒）
+CUBE_RESTART_WAIT_TIMEOUT = 45.0
+CUBE_RESTART_POLL_INTERVAL = 1.0
+
+_CUBE_RESTART_POLICY_MAP: dict[str, str] = {
+    "onfailure": "OnFailure",
+    "on_failure": "OnFailure",
+    "on-failure": "OnFailure",
+    "always": "Always",
+}
+
+
+def normalize_cube_restart_policy(value: str | None) -> str | None:
+    """将配置值归一化为 CubeAPI ``restartPolicy``（``Never``/空值返回 None 以省略）。"""
+    if not value:
+        return None
+    normalized = value.strip().lower()
+    if not normalized or normalized == "never":
+        return None
+    canonical = _CUBE_RESTART_POLICY_MAP.get(normalized)
+    if canonical is None:
+        logger.warning("[CubeSandbox] Ignoring unsupported restartPolicy: %r", value)
+    return canonical
+
+
+def cube_restart_state(info: dict[str, Any] | None) -> str:
+    """从 CubeAPI 沙箱详情提取小写化的 ``restartStatus.restartState``。"""
+    if not isinstance(info, dict):
+        return ""
+    restart_status = info.get("restartStatus")
+    if not isinstance(restart_status, dict):
+        return ""
+    return str(restart_status.get("restartState") or "").lower()
+
+
+def is_cube_restarting(info: dict[str, Any] | None) -> bool:
+    """判断沙箱是否正处于 CubeSandbox 平台自动重启/退避等待中。"""
+    return cube_restart_state(info) in CUBE_RESTARTING_STATES
 
 
 def _is_already_paused_error(error: Exception) -> bool:
@@ -248,6 +291,7 @@ class CubeSandboxAdapter:
         request_timeout: float,
         auto_pause: bool = True,
         auto_resume: bool = True,
+        restart_policy: str = "OnFailure",
     ):
         self._api_url = api_url
         self._template = template
@@ -258,6 +302,7 @@ class CubeSandboxAdapter:
         self._request_timeout = request_timeout
         self._auto_pause = auto_pause
         self._auto_resume = auto_resume
+        self._restart_policy = restart_policy
 
     def _sync_from_settings(self) -> None:
         from src.kernel.config.base import settings
@@ -271,6 +316,7 @@ class CubeSandboxAdapter:
         self._request_timeout = settings.CUBE_REQUEST_TIMEOUT
         self._auto_pause = getattr(settings, "CUBE_AUTO_PAUSE", True)
         self._auto_resume = getattr(settings, "CUBE_AUTO_RESUME", True)
+        self._restart_policy = getattr(settings, "CUBE_RESTART_POLICY", "OnFailure")
 
     def _get_config(self, *, request_timeout: float | None = None):
         from cubesandbox import Config
@@ -306,33 +352,118 @@ class CubeSandboxAdapter:
                 "auto_resume": self._auto_resume,
             }
         metadata = {"user_id": user_id} if user_id else None
+        restart_policy = normalize_cube_restart_policy(self._restart_policy)
+        create_kwargs: dict[str, Any] = {
+            "template": self._template,
+            "timeout": self._timeout,
+            "env_vars": envs,
+            "metadata": metadata,
+            "lifecycle": lifecycle,
+            "config": self._get_config(),
+            "volume_mounts": {storage["mount_path"]: storage["volume_id"]} if storage else None,
+        }
+        if restart_policy is not None:
+            create_kwargs["restartPolicy"] = restart_policy
         logger.info(
-            "[CubeSandbox] Creating sandbox template=%s api_url=%s timeout=%ss request_timeout=%ss",
+            "[CubeSandbox] Creating sandbox template=%s api_url=%s timeout=%ss "
+            "request_timeout=%ss restart_policy=%s",
             self._template,
             self._api_url,
             self._timeout,
             self._request_timeout,
+            restart_policy or "Never",
         )
-        sandbox = cube_class.create(
-            template=self._template,
-            timeout=self._timeout,
-            env_vars=envs,
-            metadata=metadata,
-            lifecycle=lifecycle,
-            config=self._get_config(),
-            volume_mounts={storage["mount_path"]: storage["volume_id"]} if storage else None,
-        )
+        sandbox = cube_class.create(**create_kwargs)
         return sandbox, storage["mount_path"] if storage else "/home/user"
 
-    def get_sandbox(self, sandbox_id: str) -> object | None:
+    def _wait_for_restart(
+        self,
+        sandbox_id: str,
+        *,
+        timeout: float = CUBE_RESTART_WAIT_TIMEOUT,
+        poll_interval: float = CUBE_RESTART_POLL_INTERVAL,
+    ) -> bool:
+        """轮询控制面等待处于 Restarting/BackOff 的沙箱恢复到 running。"""
         from cubesandbox import SandboxNotFoundError
+
+        handle = self.handle_for(sandbox_id)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                info = handle.get_info()
+            except SandboxNotFoundError:
+                return False
+            except Exception as e:
+                logger.warning(
+                    "[CubeSandbox] Failed polling restart status for %s: %s",
+                    sandbox_id,
+                    e,
+                )
+                return False
+            state = str(info.get("state", "")).lower()
+            if not is_cube_restarting(info):
+                if state in READY_STATES:
+                    logger.info(
+                        "[CubeSandbox] Sandbox %s recovered to running after restart", sandbox_id
+                    )
+                    return True
+                logger.warning(
+                    "[CubeSandbox] Sandbox %s stopped restarting (state=%s restart_state=%s)",
+                    sandbox_id,
+                    state,
+                    cube_restart_state(info) or "none",
+                )
+                return False
+            if time.monotonic() >= deadline:
+                logger.warning(
+                    "[CubeSandbox] Timed out after %.1fs waiting for sandbox %s to restart",
+                    timeout,
+                    sandbox_id,
+                )
+                return False
+            time.sleep(poll_interval)
+
+    def get_sandbox(self, sandbox_id: str) -> object | None:
+        from cubesandbox import ApiError, SandboxNotFoundError
 
         try:
             self._sync_from_settings()
             cube_class = self._get_cube_class()
-            return cube_class.connect(sandbox_id, config=self._get_config())
+            sandbox = cube_class.connect(sandbox_id, config=self._get_config())
         except SandboxNotFoundError:
             return None
+        except ApiError:
+            # OOM/崩溃后处于 Restarting/BackOff 期间 connect 可能短暂报 409/503；
+            # 检查控制面确认在自动重启中则等待恢复后重连。
+            try:
+                info = self.handle_for(sandbox_id).get_info()
+            except SandboxNotFoundError:
+                return None
+            except Exception:
+                raise
+            if not is_cube_restarting(info):
+                raise
+            logger.info(
+                "[CubeSandbox] Sandbox %s is restarting (%s); waiting for recovery before reconnect",
+                sandbox_id,
+                cube_restart_state(info),
+            )
+            if not self._wait_for_restart(sandbox_id):
+                raise
+            try:
+                return cube_class.connect(sandbox_id, config=self._get_config())
+            except SandboxNotFoundError:
+                return None
+
+        data = getattr(sandbox, "_data", None)
+        if isinstance(data, dict) and is_cube_restarting(data):
+            logger.info(
+                "[CubeSandbox] Connected sandbox %s while restarting (%s); waiting for running",
+                sandbox_id,
+                cube_restart_state(data),
+            )
+            self._wait_for_restart(sandbox_id)
+        return sandbox
 
     def list_user_sandboxes(self, user_id: str) -> list[dict]:
         self._sync_from_settings()
@@ -346,7 +477,8 @@ class CubeSandboxAdapter:
             metadata = item.get("metadata") or {}
             if metadata.get("user_id") != user_id:
                 continue
-            if str(item.get("state", "")).lower() not in READY_STATES:
+            state = str(item.get("state", "")).lower()
+            if state not in READY_STATES and not is_cube_restarting(item):
                 continue
             if self._template and item.get("templateID") != self._template:
                 continue
@@ -415,6 +547,8 @@ class CubeSandboxAdapter:
     def sandbox_is_running(self, sandbox) -> bool:
         try:
             info = sandbox.get_info()
+            if is_cube_restarting(info):
+                return False
             return str(info.get("state", "")).lower() in READY_STATES
         except Exception:
             return False

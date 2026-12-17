@@ -1073,15 +1073,15 @@ wheels = [
 
 [[package]]
 name = "cubesandbox"
-version = "0.8.0"
+version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3a/0a/571c88406b1471303f04989a780fe564d400589edba49b245d216cab3dcd/cubesandbox-0.8.0.tar.gz", hash = "sha256:1bcec73025e7ec9049a1802fc7cc9ebc61b647d5c68a627aa5d0268ac8447901", size = 88215, upload-time = "2026-11-12T15:19:34.409Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ca/02/ed5ea55d44b40397dab8b8731b62df6f9ac067eb4f338487d898a7f1eb2f/cubesandbox-0.9.0.tar.gz", hash = "sha256:8c817985cb46b86a8006b8835679efaa20ad21470ab85137be96c1b2f4302f59", size = 110376, upload-time = "2026-12-11T02:16:04.23Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/71/ec/7658c4335afe6e6c5f0978f0ef10b71eb227666890b81e2b10f50e533740/cubesandbox-0.8.0-py3-none-any.whl", hash = "sha256:09347450164e537b8a9acc07f3b2152791ef300a66e45d74b10c161d7020cc02", size = 55273, upload-time = "2026-11-12T15:19:33.286Z" },
+    { url = "https://files.pythonhosted.org/packages/56/be/65b238ea0e5c72790e15f3c3e0f266502fce48f1cb98806eff6e89fe820f/cubesandbox-0.9.0-py3-none-any.whl", hash = "sha256:4f23c5d24639fd0e075e93339ea7b5e3bee84a54055838f235943e8ed9470c5e", size = 66900, upload-time = "2026-12-11T02:16:03.039Z" },
 ]
 
 [[package]]
@@ -2179,7 +2179,7 @@ requires-dist = [
     { name = "boxd", specifier = ">=0.3.9" },
     { name = "colorama", specifier = ">=0.4.6" },
     { name = "cryptography", specifier = ">=50.0.2" },
-    { name = "cubesandbox", specifier = ">=0.8.0" },
+    { name = "cubesandbox", specifier = ">=0.9.0" },
     { name = "daytona", specifier = ">=0.224.1" },
     { name = "deepagents", specifier = ">=0.7.44,<0.8" },
     { name = "deepagents-backends", specifier = ">=0.2.0" },
