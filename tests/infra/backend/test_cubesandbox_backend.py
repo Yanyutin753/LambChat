@@ -690,3 +690,128 @@ async def test_e2b_download_preserves_error_kind(monkeypatch, sync, error, expec
         else await backend.adownload_files(["history.md"])
     )
     assert result[0].error == expected
+
+
+def test_cubesandbox_wake_waits_for_oom_restart_without_calling_resume(monkeypatch) -> None:
+    from src.infra.backend.cubesandbox import CubeSandboxBackend
+
+    sandbox = _FakeCubeSandbox()
+    resume_calls: list[int] = []
+    timeout_calls: list[int] = []
+    infos = [
+        {
+            "sandboxID": "cube-test",
+            "state": "unknown",
+            "errorReason": "OOMKilled",
+            "restartStatus": {
+                "restartPolicy": "OnFailure",
+                "restartState": "Restarting",
+                "restartCount": 1,
+                "lastExitReason": "OOMKilled",
+            },
+        },
+        {
+            "sandboxID": "cube-test",
+            "state": "running",
+            "restartStatus": {
+                "restartPolicy": "OnFailure",
+                "restartState": "Running",
+                "restartCount": 1,
+                "lastExitReason": "OOMKilled",
+            },
+        },
+    ]
+
+    def _get_info():
+        return infos.pop(0) if len(infos) > 1 else infos[0]
+
+    sandbox.get_info = _get_info  # type: ignore[attr-defined]
+    sandbox.resume = lambda timeout=None: resume_calls.append(timeout)  # type: ignore[attr-defined]
+    sandbox.set_timeout = lambda timeout: timeout_calls.append(timeout)  # type: ignore[attr-defined]
+
+    backend = CubeSandboxBackend(sandbox=sandbox, timeout=1800, work_dir="/w")
+    backend._async_client = object()
+    monkeypatch.setattr("src.infra.backend.cubesandbox.time.sleep", lambda _s: None)
+
+    backend._wake_sandbox()
+
+    assert resume_calls == []
+    assert timeout_calls == [1800]
+    assert backend._async_client is None
+
+
+def test_cubesandbox_get_info_includes_error_reason_and_restart_status() -> None:
+    from src.infra.backend.cubesandbox import CubeSandboxBackend
+
+    sandbox = _FakeCubeSandbox()
+    restart_status = {
+        "restartPolicy": "OnFailure",
+        "restartState": "Restarting",
+        "restartCount": 1,
+        "lastExitReason": "OOMKilled",
+    }
+    sandbox.get_info = lambda: {  # type: ignore[attr-defined]
+        "sandboxID": "cube-test",
+        "state": "unknown",
+        "templateID": "tpl-1",
+        "errorReason": "OOMKilled",
+        "restartStatus": restart_status,
+    }
+
+    backend = CubeSandboxBackend(sandbox=sandbox, work_dir="/w")
+    info = backend.get_info()
+
+    assert info["state"] == "unknown"
+    assert info["error_reason"] == "OOMKilled"
+    assert info["restart_status"] == restart_status
+
+
+def test_cubesandbox_wake_waits_when_state_is_running_but_restart_state_is_restarting(
+    monkeypatch,
+) -> None:
+    from src.infra.backend.cubesandbox import CubeSandboxBackend
+
+    sandbox = _FakeCubeSandbox()
+    resume_calls: list[int] = []
+    sleep_calls: list[float] = []
+    infos = [
+        {
+            "sandboxID": "cube-test",
+            "state": "running",
+            "restartStatus": {
+                "restartPolicy": "OnFailure",
+                "restartState": "BackOff",
+                "restartCount": 0,
+            },
+        },
+        {
+            "sandboxID": "cube-test",
+            "state": "running",
+            "restartStatus": {
+                "restartPolicy": "OnFailure",
+                "restartState": "Restarting",
+                "restartCount": 0,
+            },
+        },
+        {
+            "sandboxID": "cube-test",
+            "state": "running",
+            "restartStatus": {
+                "restartPolicy": "OnFailure",
+                "restartState": "Running",
+                "restartCount": 1,
+            },
+        },
+    ]
+
+    sandbox.get_info = lambda: infos.pop(0) if len(infos) > 1 else infos[0]  # type: ignore[attr-defined]
+    sandbox.resume = lambda timeout=None: resume_calls.append(timeout)  # type: ignore[attr-defined]
+    sandbox.set_timeout = lambda timeout: None  # type: ignore[attr-defined]
+
+    backend = CubeSandboxBackend(sandbox=sandbox, timeout=1800, work_dir="/w")
+    monkeypatch.setattr("src.infra.backend.cubesandbox.time.sleep", sleep_calls.append)
+
+    backend._wake_sandbox()
+
+    assert resume_calls == []
+    assert len(sleep_calls) >= 1

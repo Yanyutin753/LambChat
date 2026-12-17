@@ -6,6 +6,7 @@ import base64
 import binascii
 import os
 import shlex
+import time
 from collections.abc import AsyncGenerator
 from typing import Any, Literal, cast
 
@@ -30,6 +31,13 @@ from src.infra.backend.protocol_compat import (
     file_download_response,
 )
 from src.infra.logging import get_logger
+from src.infra.sandbox._adapters import (
+    CUBE_RESTART_POLL_INTERVAL,
+    CUBE_RESTART_WAIT_TIMEOUT,
+    READY_STATES,
+    cube_restart_state,
+    is_cube_restarting,
+)
 from src.kernel.config import settings
 
 logger = get_logger(__name__)
@@ -199,11 +207,74 @@ class CubeSandboxBackend(E2BBackend):
         )
         self._ensured_parent_dirs: set[str] = set()
 
+    def _reset_stale_clients(self) -> None:
+        """冷重启后旧 VM 侧 keep-alive 连接已失效，重置客户端以建立新连接。"""
+        self._async_client = None
+        http_client = getattr(self._sandbox, "_client", None)
+        if http_client is not None and hasattr(http_client, "close"):
+            try:
+                http_client.close()
+            except Exception:
+                pass
+            try:
+                self._sandbox._client = None  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
+    def _wait_for_restart(self) -> bool:
+        """等待正在自动重启（如 OOMKilled）的沙箱回到 running 状态。"""
+        get_info = getattr(self._sandbox, "get_info", None)
+        if not callable(get_info):
+            return False
+        deadline = time.monotonic() + CUBE_RESTART_WAIT_TIMEOUT
+        while True:
+            info = cast(dict[str, Any], get_info())
+            state = str(info.get("state", "")).lower()
+            if not is_cube_restarting(info):
+                return state in READY_STATES
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(CUBE_RESTART_POLL_INTERVAL)
+
     def _wake_sandbox(self) -> None:
-        """唤醒被空闲超时暂停的沙箱；Cube SDK 用显式 resume()（connect 亦可）。"""
+        """唤醒已暂停或等待 OOM/崩溃后自动重启中的沙箱。"""
+        sandbox = cast(Any, self._sandbox)
+        get_info = getattr(sandbox, "get_info", None)
+        if callable(get_info):
+            try:
+                info = cast(dict[str, Any], get_info())
+            except Exception:
+                info = None
+            if isinstance(info, dict):
+                state = str(info.get("state", "")).lower()
+                if is_cube_restarting(info):
+                    logger.info(
+                        "[CubeSandbox] Sandbox %s is restarting (%s); waiting for recovery",
+                        self.id,
+                        cube_restart_state(info),
+                    )
+                    self._wait_for_restart()
+                    self._reset_stale_clients()
+                    set_timeout = getattr(sandbox, "set_timeout", None)
+                    if callable(set_timeout):
+                        try:
+                            set_timeout(self._timeout)
+                        except Exception:
+                            pass
+                    return
+                if state in READY_STATES:
+                    # 自动重启已在本轮唤醒前完成：重置陈旧连接并续期，不调会 409 的 resume。
+                    self._reset_stale_clients()
+                    set_timeout = getattr(sandbox, "set_timeout", None)
+                    if callable(set_timeout):
+                        try:
+                            set_timeout(self._timeout)
+                        except Exception:
+                            pass
+                    return
         # self._sandbox 运行时是 CubeSandbox（E2B 签名是继承带来的假象），
         # resume 是 Cube 特有 API。
-        cast(Any, self._sandbox).resume(timeout=self._timeout)
+        sandbox.resume(timeout=self._timeout)
 
     def _files_read(self, path: str, format: Literal["text", "bytes"]) -> Any:
         # Cube 的 files.read 没有 format 参数（恒返回 lossy 解码 str），文本
@@ -224,6 +295,8 @@ class CubeSandboxBackend(E2BBackend):
                 "metadata": info.get("metadata") or {},
                 "started_at": info.get("startedAt"),
                 "end_at": info.get("endAt"),
+                "error_reason": info.get("errorReason"),
+                "restart_status": info.get("restartStatus"),
             }
         except Exception as e:
             logger.warning("Failed to get CubeSandbox info: %s", e)

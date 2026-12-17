@@ -3717,6 +3717,7 @@
     "CUBE_API_URL": "CubeSandbox API URL、例：http://127.0.0.1:13000",
     "CUBE_AUTO_PAUSE": "タイムアウト時にCubeSandboxサンドボックスを破棄せず一時停止する",
     "CUBE_AUTO_RESUME": "次回接続時に一時停止中のCubeSandboxサンドボックスを自動的に再開する",
+    "CUBE_RESTART_POLICY": "OOMやクラッシュ後のCubeSandboxサンドボックス再起動ポリシー（OnFailure / Always / Never）",
     "CUBE_PROXY_NODE_IP": "CubeProxyノードIP。ローカル開発では通常127.0.0.1で、cube.app DNSをバイパスします",
     "CUBE_PROXY_PORT_HTTP": "CubeProxy HTTPポート。ローカル開発では通常11080",
     "CUBE_REQUEST_TIMEOUT": "CubeSandbox制御プレーンのリクエストタイムアウト（秒）",
