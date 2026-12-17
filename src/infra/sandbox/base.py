@@ -53,6 +53,7 @@ class E2BConfig(SandboxConfig):
     timeout: int = 3600
     auto_pause: bool = True
     auto_resume: bool = True
+    restart_policy: str = "OnFailure"
 
 
 @dataclass
@@ -69,6 +70,7 @@ class CubeSandboxConfig(SandboxConfig):
     request_timeout: float = 120.0
     auto_pause: bool = True
     auto_resume: bool = True
+    restart_policy: str = "OnFailure"
 
 
 @dataclass
@@ -379,6 +381,7 @@ class SandboxFactory:
             from cubesandbox import Config, Sandbox
 
             from src.infra.backend.cubesandbox import CubeSandboxBackend
+            from src.infra.sandbox._adapters import normalize_cube_restart_policy
 
             lifecycle = None
             if config.auto_pause:
@@ -386,11 +389,11 @@ class SandboxFactory:
                     "on_timeout": "pause",
                     "auto_resume": config.auto_resume,
                 }
-            sandbox = Sandbox.create(
-                template=config.template,
-                timeout=config.timeout,
-                lifecycle=lifecycle,
-                config=Config(
+            create_kwargs: dict[str, Any] = {
+                "template": config.template,
+                "timeout": config.timeout,
+                "lifecycle": lifecycle,
+                "config": Config(
                     api_url=config.api_url,
                     template_id=config.template,
                     proxy_node_ip=config.proxy_node_ip or None,
@@ -399,7 +402,11 @@ class SandboxFactory:
                     timeout=config.timeout,
                     request_timeout=config.request_timeout,
                 ),
-            )
+            }
+            restart_policy = normalize_cube_restart_policy(config.restart_policy)
+            if restart_policy is not None:
+                create_kwargs["restartPolicy"] = restart_policy
+            sandbox = Sandbox.create(**create_kwargs)
             backend = CubeSandboxBackend(sandbox=sandbox, timeout=config.timeout)
             cls._sandbox_registry[sandbox.sandbox_id] = (backend, sandbox)
             logger.info(
@@ -466,6 +473,7 @@ def get_sandbox_config_from_settings() -> SandboxConfig:
             request_timeout=getattr(settings, "CUBE_REQUEST_TIMEOUT", 120.0),
             auto_pause=getattr(settings, "CUBE_AUTO_PAUSE", True),
             auto_resume=getattr(settings, "CUBE_AUTO_RESUME", True),
+            restart_policy=getattr(settings, "CUBE_RESTART_POLICY", "OnFailure"),
         )
     elif platform == "boxd":
         return BoxdConfig(

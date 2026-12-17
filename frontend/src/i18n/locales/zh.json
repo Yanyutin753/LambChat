@@ -3717,6 +3717,7 @@
     "CUBE_API_URL": "CubeSandbox API 地址，例如 http://127.0.0.1:13000",
     "CUBE_AUTO_PAUSE": "超时时自动暂停 CubeSandbox 沙箱而非销毁",
     "CUBE_AUTO_RESUME": "下次连接时自动恢复已暂停的 CubeSandbox 沙箱",
+    "CUBE_RESTART_POLICY": "CubeSandbox 沙箱在 OOM 或崩溃后的自动重启策略（OnFailure / Always / Never）",
     "CUBE_PROXY_NODE_IP": "CubeProxy 节点 IP；本地开发通常为 127.0.0.1，用于绕过 cube.app DNS",
     "CUBE_PROXY_PORT_HTTP": "CubeProxy HTTP 端口；本地开发通常为 11080",
     "CUBE_REQUEST_TIMEOUT": "CubeSandbox 控制面请求超时时间（秒）",

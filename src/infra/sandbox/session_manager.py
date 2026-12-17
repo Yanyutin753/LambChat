@@ -132,6 +132,7 @@ class SessionSandboxManager(_DaytonaMixin, _E2BMixin, _CubeSandboxMixin, _BoxdMi
             request_timeout=settings.CUBE_REQUEST_TIMEOUT,
             auto_pause=getattr(settings, "CUBE_AUTO_PAUSE", True),
             auto_resume=getattr(settings, "CUBE_AUTO_RESUME", True),
+            restart_policy=getattr(settings, "CUBE_RESTART_POLICY", "OnFailure"),
         )
 
     @staticmethod

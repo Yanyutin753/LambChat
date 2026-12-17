@@ -3717,6 +3717,7 @@
     "CUBE_API_URL": "CubeSandbox API URL, 예: http://127.0.0.1:13000",
     "CUBE_AUTO_PAUSE": "타임아웃 시 CubeSandbox 샌드박스를 삭제 대신 일시 정지합니다",
     "CUBE_AUTO_RESUME": "다음 연결 시 일시 정지된 CubeSandbox 샌드박스를 자동으로 재개합니다",
+    "CUBE_RESTART_POLICY": "OOM 또는 충돌 후 CubeSandbox 샌드박스 자동 재시작 정책(OnFailure / Always / Never)",
     "CUBE_PROXY_NODE_IP": "CubeProxy 노드 IP. 로컬 개발 시 일반적으로 127.0.0.1이며 cube.app DNS를 바우패스합니다",
     "CUBE_PROXY_PORT_HTTP": "CubeProxy HTTP 포트. 로컬 개발 시 일반적으로 11080",
     "CUBE_REQUEST_TIMEOUT": "CubeSandbox 제어 플레인 요청 타임아웃 (초)",

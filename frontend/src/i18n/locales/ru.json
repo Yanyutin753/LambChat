@@ -3717,6 +3717,7 @@
     "CUBE_API_URL": "CubeSandbox API URL, например http://127.0.0.1:13000",
     "CUBE_AUTO_PAUSE": "Автоматически приостанавливать песочницы CubeSandbox по таймауту вместо их уничтожения",
     "CUBE_AUTO_RESUME": "Автоматически возобновлять приостановленные песочницы CubeSandbox при следующем подключении",
+    "CUBE_RESTART_POLICY": "Политика автоматического перезапуска песочницы CubeSandbox после OOM или сбоя (OnFailure, Always, Never)",
     "CUBE_PROXY_NODE_IP": "IP узла CubeProxy. Для локальной разработки обычно 127.0.0.1, обходит DNS cube.app",
     "CUBE_PROXY_PORT_HTTP": "HTTP-порт CubeProxy. Для локальной разработки обычно 11080",
     "CUBE_REQUEST_TIMEOUT": "Таймаут запросов к контрольной панели CubeSandbox в секундах",
