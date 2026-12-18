@@ -123,6 +123,7 @@ const BACKEND_ERROR_KEYS: Record<string, string> = {
     "backendErrors.tooManyPinnedModels",
   "models must be a non-empty list": "backendErrors.modelsRequired",
   "A model cannot be its own fallback": "backendErrors.modelFallbackSelf",
+  "Request timed out": "backendErrors.requestTimedOut",
 };
 
 const BACKEND_ERROR_PATTERNS: Array<{

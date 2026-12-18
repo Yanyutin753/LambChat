@@ -38,23 +38,37 @@ def test_chat_file_url_is_a_text_reference_without_mutating_history(role, block)
         assert payload["messages"][0]["tool_call_id"] == "call-1"
 
 
-def test_responses_keeps_native_file_url():
+def test_responses_downgrades_native_file_url_to_reference():
+    """Responses 线同样降级 file+URL 毒块为文本引用（#1402：第三方 Responses 网关 400）。"""
     model = LambChatOpenAIChatModel(model="test-chat", api_key="test", use_responses_api=True)
     message = HumanMessage(
         content=[
+            {"type": "text", "text": "Read the report"},
             {
                 "type": "file",
                 "url": "https://files.example/report.pdf",
                 "mime_type": "application/pdf",
-            }
+            },
         ]
     )
 
     payload = model._get_request_payload([message])
 
+    content = payload["input"][0]["content"]
+    assert content[0] == {"type": "input_text", "text": "Read the report"}
+    assert content[1]["type"] == "input_text"
+    assert "https://files.example/report.pdf" in content[1]["text"]
+
+
+def test_responses_keeps_native_file_ids():
+    model = LambChatOpenAIChatModel(model="test-chat", api_key="test", use_responses_api=True)
+    message = HumanMessage(content=[{"type": "file", "file_id": "file-1"}])
+
+    payload = model._get_request_payload([message])
+
     assert payload["input"][0]["content"][0] == {
         "type": "input_file",
-        "file_url": "https://files.example/report.pdf",
+        "file_id": "file-1",
     }
 
 

@@ -11,6 +11,17 @@ import {
   clearAuthState,
 } from "./tokenManager";
 import { parseErrorDetail, translateApiError } from "../../utils/backendErrors";
+import {
+  DEFAULT_AUTH_FETCH_TIMEOUT_MS,
+  LONG_REQUEST_FETCH_TIMEOUT_MS,
+  SERVER_BUDGET_FETCH_TIMEOUT_MS,
+} from "./timeouts";
+
+export {
+  DEFAULT_AUTH_FETCH_TIMEOUT_MS,
+  LONG_REQUEST_FETCH_TIMEOUT_MS,
+  SERVER_BUDGET_FETCH_TIMEOUT_MS,
+};
 
 // ============================================
 // 带认证的 fetch 封装
@@ -112,14 +123,16 @@ export async function authFetchResponse(
   return response;
 }
 
-export const DEFAULT_AUTH_FETCH_TIMEOUT_MS = 30_000;
-
 export async function authFetch<T>(
   url: string,
   options: FetchOptions & { timeoutMs?: number } = {},
 ): Promise<T> {
-  const { timeoutMs = DEFAULT_AUTH_FETCH_TIMEOUT_MS, ...requestOptions } =
-    options;
+  const {
+    timeoutMs = options.body instanceof FormData
+      ? 0
+      : DEFAULT_AUTH_FETCH_TIMEOUT_MS,
+    ...requestOptions
+  } = options;
   const controller = timeoutMs ? new AbortController() : null;
   const abort = () => controller?.abort(options.signal?.reason);
   if (options.signal?.aborted) abort();
@@ -128,7 +141,10 @@ export async function authFetch<T>(
     ? setTimeout(
         () =>
           controller.abort(
-            new DOMException("Request timed out", "TimeoutError"),
+            new DOMException(
+              i18n.t("backendErrors.requestTimedOut", "Request timed out"),
+              "TimeoutError",
+            ),
           ),
         timeoutMs,
       )

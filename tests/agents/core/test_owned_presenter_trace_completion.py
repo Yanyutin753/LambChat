@@ -73,6 +73,26 @@ async def test_terminal_error_emits_error_event_and_finalizes_as_error() -> None
 
 
 @pytest.mark.asyncio
+async def test_app_error_message_interpolates_args_not_raw_template() -> None:
+    """AppError 只带 args 时错误事件必须用插值文案，不得泄漏 ``{{machine}}`` 模板。
+
+    生产 2026-12-16：SANDBOX_MACHINE_OFFLINE（args={"machine": ...}）经直连
+    stream 路径终结时被 ``str()`` 原样序列化，错误事件出现字面 ``{{machine}}``。
+    """
+    from src.kernel.errors import AppError, ErrorCode
+
+    presenter = _FakePresenter()
+    error = AppError(ErrorCode.SANDBOX_MACHINE_OFFLINE, args={"machine": "m-1234"})
+
+    await complete_owned_presenter_trace(presenter, terminal_error=error)
+
+    assert presenter.completed == ["error"]
+    data = presenter.emitted[0]["data"]
+    assert "m-1234" in data["error"]
+    assert "{{machine}}" not in data["error"]
+
+
+@pytest.mark.asyncio
 async def test_cancellation_finalizes_as_cancelled_with_cancelled_code() -> None:
     presenter = _FakePresenter()
 

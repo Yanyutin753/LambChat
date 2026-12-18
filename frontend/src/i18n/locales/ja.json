@@ -972,6 +972,7 @@
     "patScopeDenied": "トークンに必要なスコープ {{scope}} がありません",
     "daemonOffline": "ローカルサンドボックスデーモンはオフラインです",
     "sandboxTimeout": "ローカルサンドボックス呼び出しがタイムアウトしました（{{seconds}}秒）",
+    "requestTimedOut": "リクエストがタイムアウトしました。しばらくしてからもう一度お試しください",
     "sandboxResultMismatch": "マシン「{{machine}}」が送信した結果は、この呼び出しの配送先マシンと一致しません",
     "sandboxPayloadTooLarge": "ローカルサンドボックスのペイロードが大きすぎます",
     "sandboxExecFailed": "ローカルサンドボックスの実行に失敗しました：{{detail}}",

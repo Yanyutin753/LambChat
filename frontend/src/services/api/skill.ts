@@ -10,6 +10,7 @@
 
 import { API_BASE } from "./config";
 import { authFetch } from "./fetch";
+import { LONG_REQUEST_FETCH_TIMEOUT_MS } from "./timeouts";
 import type {
   UserSkillDetail,
   SkillFileResponse,
@@ -324,6 +325,7 @@ export const skillApi = {
     return authFetch(`${API_BASE}/api/github/preview`, {
       method: "POST",
       body: JSON.stringify({ repo_url: repoUrl, branch }),
+      timeoutMs: LONG_REQUEST_FETCH_TIMEOUT_MS,
     });
   },
 
@@ -346,6 +348,7 @@ export const skillApi = {
         branch,
         skill_names: skillNames,
       }),
+      timeoutMs: LONG_REQUEST_FETCH_TIMEOUT_MS,
     });
   },
 

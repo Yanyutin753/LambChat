@@ -1,13 +1,26 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import i18n from "i18next";
 import { afterEach, expect, test, vi } from "vitest";
-import { authFetch } from "../fetch";
+import {
+  authFetch,
+  DEFAULT_AUTH_FETCH_TIMEOUT_MS,
+} from "../fetch";
 import { versionApi } from "../version";
 import { authApi } from "../auth";
+import { mcpApi } from "../mcp";
+import { sandboxFsApi, sandboxCloudFsApi } from "../sandboxFs";
+import { skillApi } from "../skill";
 import { scheduledTaskApi } from "../scheduledTask";
 import { sandboxApi, sandboxApiMachines } from "../sandbox";
 import { sessionApi } from "../session";
 
 vi.mock("../tokenManager", () => ({
   getValidAccessToken: async () => "test-token",
+}));
+
+vi.mock("../sessionWorkspace", () => ({
+  waitForSessionWorkspace: async () => undefined,
 }));
 
 afterEach(() => {
@@ -101,4 +114,149 @@ test.each([
   });
   await vi.advanceTimersByTimeAsync(30_000);
   await assertion;
+});
+
+function stubStalledFetch() {
+  let signal: AbortSignal | undefined;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      (_url, init) => {
+        signal = init?.signal;
+        return new Promise((_, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(init.signal.reason),
+          );
+        });
+      },
+    ),
+  );
+  return () => signal;
+}
+
+test.each([
+  ["mcp retest", () => mcpApi.retest("slow-server")],
+  ["mcp discoverTools", () => mcpApi.discoverTools("slow-server")],
+  ["local sandbox fs list", () => sandboxFsApi.list("chat-1")],
+  ["cloud sandbox fs list", () => sandboxCloudFsApi.list("chat-1")],
+])(
+  "%s outlives the 30s server budget so structured server errors reach the UI",
+  async (_name, request) => {
+    vi.useFakeTimers();
+    const getSignal = stubStalledFetch();
+    const pending = request();
+    const assertion = expect(pending).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+
+    await vi.advanceTimersByTimeAsync(DEFAULT_AUTH_FETCH_TIMEOUT_MS + 1_000);
+    expect(getSignal()?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(getSignal()?.aborted).toBe(true);
+    await assertion;
+  },
+);
+
+test.each([
+  [
+    "skill uploadBinaryFile",
+    () =>
+      skillApi.uploadBinaryFile(
+        "demo",
+        "asset.bin",
+        new File(["data"], "asset.bin"),
+      ),
+  ],
+  [
+    "skill previewZip",
+    () => skillApi.previewZip(new File(["zip"], "skills.zip")),
+  ],
+  [
+    "skill uploadZip",
+    () => skillApi.uploadZip(new File(["zip"], "skills.zip")),
+  ],
+])(
+  "%s does not abort FormData uploads at the 30s default timeout",
+  async (_name, request) => {
+    vi.useFakeTimers();
+    let resolveFetch!: (value: Response) => void;
+    let signal: AbortSignal | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url, init) => {
+        signal = init?.signal;
+        return new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        });
+      }),
+    );
+
+    const pending = request();
+    await vi.advanceTimersByTimeAsync(DEFAULT_AUTH_FETCH_TIMEOUT_MS * 4);
+    expect(signal?.aborted ?? false).toBe(false);
+
+    resolveFetch(new Response("{}"));
+    await expect(pending).resolves.toEqual({});
+  },
+);
+
+test.each([
+  ["skill previewGitHub", () => skillApi.previewGitHub("https://github.com/a/b")],
+  [
+    "skill installGitHub",
+    () => skillApi.installGitHub("https://github.com/a/b", ["demo"]),
+  ],
+])(
+  "%s allows more than 30s for multi-request GitHub repository operations",
+  async (_name, request) => {
+    vi.useFakeTimers();
+    const getSignal = stubStalledFetch();
+    const pending = request();
+    const assertion = expect(pending).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+
+    await vi.advanceTimersByTimeAsync(DEFAULT_AUTH_FETCH_TIMEOUT_MS + 1_000);
+    expect(getSignal()?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(getSignal()?.aborted).toBe(true);
+    await assertion;
+  },
+);
+
+test("useMcp retestServer passes an extended timeoutMs exceeding the server budget", () => {
+  const source = readFileSync(
+    join(__dirname, "../../../hooks/useMcp.ts"),
+    "utf-8",
+  );
+  const retestBlock = source.slice(
+    source.indexOf("const retestServer = useCallback("),
+    source.indexOf("// Import servers from JSON"),
+  );
+  expect(retestBlock).toMatch(/timeoutMs:\s*SERVER_BUDGET_FETCH_TIMEOUT_MS/);
+});
+
+test("authFetch timeout error message is localized via i18n while preserving TimeoutError name", async () => {
+  vi.useFakeTimers();
+  const tSpy = vi
+    .spyOn(i18n, "t")
+    .mockImplementation(((key: string) =>
+      key === "backendErrors.requestTimedOut"
+        ? "请求超时，请稍后重试"
+        : key) as typeof i18n.t);
+  stubStalledFetch();
+
+  try {
+    const request = authFetch("/api/test", { skipAuth: true, timeoutMs: 100 });
+    const assertion = expect(request).rejects.toMatchObject({
+      name: "TimeoutError",
+      message: "请求超时，请稍后重试",
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await assertion;
+  } finally {
+    tSpy.mockRestore();
+  }
 });

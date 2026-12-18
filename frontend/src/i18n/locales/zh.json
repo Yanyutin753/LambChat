@@ -972,6 +972,7 @@
     "patScopeDenied": "令牌缺少所需权限 {{scope}}",
     "daemonOffline": "本地沙箱守护进程离线",
     "sandboxTimeout": "本地沙箱调用超时（{{seconds}} 秒）",
+    "requestTimedOut": "请求超时，请稍后重试",
     "sandboxResultMismatch": "机器「{{machine}}」回传的结果与该调用实际下发的机器不符",
     "sandboxPayloadTooLarge": "本地沙箱载荷超限",
     "sandboxExecFailed": "本地沙箱执行失败：{{detail}}",
