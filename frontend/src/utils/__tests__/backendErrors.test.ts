@@ -23,6 +23,9 @@ test("translates shared backend error codes", () => {
   expect(translateBackendError("invalid_attachments", t)).toBe(
     "translated:backendErrors.invalidAttachments",
   );
+  expect(translateBackendError("Request timed out", t)).toBe(
+    "translated:backendErrors.requestTimedOut",
+  );
 });
 
 test("translates backend error patterns", () => {
