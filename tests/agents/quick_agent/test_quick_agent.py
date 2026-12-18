@@ -517,3 +517,16 @@ async def test_quick_graph_uses_checkpoint_summary_without_rewriting_history(mon
         "continue",
     ]
     assert old in (await graph.aget_state(config)).values["messages"]
+
+
+def test_quick_system_prompt_enforces_source_fidelity_and_draft_recheck() -> None:
+    """Quick Agent 提示词必须约束：严格基于原文时不得臆造事实/情绪/性别代词，
+    且后续补充或更正信息时必须在复述/交付前重新核对并更新旧草稿（#1413）。"""
+    from src.agents.quick_agent.prompt import QUICK_SYSTEM_PROMPT
+
+    lower = QUICK_SYSTEM_PROMPT.lower()
+    assert "unstated facts" in lower
+    assert "gender/pronouns" in lower
+    assert "re-check and update" in lower
+    assert "earlier drafts" in lower
+    assert len(QUICK_SYSTEM_PROMPT) <= 900
