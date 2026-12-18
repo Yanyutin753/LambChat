@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import os
@@ -35,8 +36,12 @@ from src.infra.sandbox._adapters import (
     CUBE_RESTART_POLL_INTERVAL,
     CUBE_RESTART_WAIT_TIMEOUT,
     READY_STATES,
+    CubeSandboxRestartError,
+    await_cube_restart,
+    cube_restart_count,
     cube_restart_state,
     is_cube_restarting,
+    wait_for_cube_restart,
 )
 from src.kernel.config import settings
 
@@ -206,6 +211,7 @@ class CubeSandboxBackend(E2BBackend):
             work_dir=work_dir,
         )
         self._ensured_parent_dirs: set[str] = set()
+        self._last_restart_count: int = cube_restart_count(getattr(sandbox, "_data", None))
 
     def _reset_stale_clients(self) -> None:
         """冷重启后旧 VM 侧 keep-alive 连接已失效，重置客户端以建立新连接。"""
@@ -221,20 +227,22 @@ class CubeSandboxBackend(E2BBackend):
             except Exception:
                 pass
 
-    def _wait_for_restart(self) -> bool:
-        """等待正在自动重启（如 OOMKilled）的沙箱回到 running 状态。"""
+    def _wait_for_restart(self) -> dict[str, Any]:
+        """等待正在自动重启（如 OOMKilled）的沙箱回到 running 状态，失败抛异常。"""
         get_info = getattr(self._sandbox, "get_info", None)
         if not callable(get_info):
-            return False
-        deadline = time.monotonic() + CUBE_RESTART_WAIT_TIMEOUT
-        while True:
-            info = cast(dict[str, Any], get_info())
-            state = str(info.get("state", "")).lower()
-            if not is_cube_restarting(info):
-                return state in READY_STATES
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(CUBE_RESTART_POLL_INTERVAL)
+            raise CubeSandboxRestartError(
+                self.id,
+                f"Sandbox {self.id} does not expose get_info() while restarting",
+                state="unknown",
+            )
+        return wait_for_cube_restart(
+            self.id,
+            lambda: cast(dict[str, Any], get_info()),
+            timeout=CUBE_RESTART_WAIT_TIMEOUT,
+            poll_interval=CUBE_RESTART_POLL_INTERVAL,
+            sleep_fn=time.sleep,
+        )
 
     def _wake_sandbox(self) -> None:
         """唤醒已暂停或等待 OOM/崩溃后自动重启中的沙箱。"""
@@ -253,7 +261,11 @@ class CubeSandboxBackend(E2BBackend):
                         self.id,
                         cube_restart_state(info),
                     )
-                    self._wait_for_restart()
+                    recovered = self._wait_for_restart()
+                    self._last_restart_count = max(
+                        self._last_restart_count,
+                        cube_restart_count(recovered),
+                    )
                     self._reset_stale_clients()
                     set_timeout = getattr(sandbox, "set_timeout", None)
                     if callable(set_timeout):
@@ -263,8 +275,12 @@ class CubeSandboxBackend(E2BBackend):
                             pass
                     return
                 if state in READY_STATES:
-                    # 自动重启已在本轮唤醒前完成：重置陈旧连接并续期，不调会 409 的 resume。
-                    self._reset_stale_clients()
+                    # 仅确认发生过自动重启（restartCount 增长）时才重置共享客户端，
+                    # 避免普通唤醒误关并发请求正在使用的连接；其余情况仅续期。
+                    current_restart_count = cube_restart_count(info)
+                    if current_restart_count > self._last_restart_count:
+                        self._last_restart_count = current_restart_count
+                        self._reset_stale_clients()
                     set_timeout = getattr(sandbox, "set_timeout", None)
                     if callable(set_timeout):
                         try:
@@ -275,6 +291,40 @@ class CubeSandboxBackend(E2BBackend):
         # self._sandbox 运行时是 CubeSandbox（E2B 签名是继承带来的假象），
         # resume 是 Cube 特有 API。
         sandbox.resume(timeout=self._timeout)
+
+    async def _awake_sandbox_async(self) -> None:
+        """async 唤醒：重连前先检查并等待 Cube 自动重启恢复，避免窗口期触发降级。"""
+        get_info = getattr(self._sandbox, "get_info", None)
+        if callable(get_info):
+            try:
+                info = cast(dict[str, Any], await asyncio.to_thread(get_info))
+            except Exception:
+                info = None
+            if isinstance(info, dict):
+                if is_cube_restarting(info):
+                    logger.info(
+                        "[CubeSandbox] Sandbox %s is restarting (%s); "
+                        "waiting for recovery before async reconnect",
+                        self.id,
+                        cube_restart_state(info),
+                    )
+                    recovered = await await_cube_restart(
+                        self.id,
+                        lambda: cast(dict[str, Any], get_info()),
+                        timeout=CUBE_RESTART_WAIT_TIMEOUT,
+                        poll_interval=CUBE_RESTART_POLL_INTERVAL,
+                    )
+                    self._last_restart_count = max(
+                        self._last_restart_count,
+                        cube_restart_count(recovered),
+                    )
+                    self._reset_stale_clients()
+                elif str(info.get("state", "")).lower() in READY_STATES:
+                    current_restart_count = cube_restart_count(info)
+                    if current_restart_count > self._last_restart_count:
+                        self._last_restart_count = current_restart_count
+                        self._reset_stale_clients()
+        await super()._awake_sandbox_async()
 
     def _files_read(self, path: str, format: Literal["text", "bytes"]) -> Any:
         # Cube 的 files.read 没有 format 参数（恒返回 lossy 解码 str），文本

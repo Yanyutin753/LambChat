@@ -281,6 +281,83 @@ def test_get_sandbox_waits_when_connect_returns_restarting_unknown_state(monkeyp
     assert sandbox.sandbox_id == "sbx-oom"
 
 
+def test_get_sandbox_post_connect_raises_on_restart_timeout_and_logs(monkeypatch, caplog):
+    import logging
+
+    from src.infra.sandbox._adapters import CubeSandboxRestartError
+
+    platform = _Platform({"sbx-stuck": "unknown"})
+    platform.infos["sbx-stuck"] = {
+        "sandboxID": "sbx-stuck",
+        "state": "unknown",
+        "errorReason": "OOMKilled",
+        "restartStatus": {
+            "restartPolicy": "OnFailure",
+            "restartState": "Restarting",
+            "restartCount": 2,
+            "lastExitReason": "OOMKilled",
+        },
+    }
+    adapter = _adapter(monkeypatch, platform)
+    monkeypatch.setattr("src.infra.sandbox._adapters.CUBE_RESTART_WAIT_TIMEOUT", 0.0)
+    monkeypatch.setattr("src.infra.sandbox._adapters.time.sleep", lambda _s: None)
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(CubeSandboxRestartError) as exc_info:
+            adapter.get_sandbox("sbx-stuck")
+
+    err = exc_info.value
+    assert err.state == "unknown"
+    assert err.restart_state == "restarting"
+    assert err.error_reason == "OOMKilled"
+    assert "OOMKilled" in str(err)
+    assert any("Timed out" in r.message for r in caplog.records)
+
+
+def test_get_sandbox_post_connect_raises_on_restart_gave_up_and_logs(monkeypatch, caplog):
+    import logging
+
+    from src.infra.sandbox._adapters import CubeSandboxRestartError
+
+    platform = _Platform({"sbx-dead": "unknown"})
+    platform.info_sequence["sbx-dead"] = [
+        {
+            "sandboxID": "sbx-dead",
+            "state": "unknown",
+            "errorReason": "OOMKilled",
+            "restartStatus": {
+                "restartPolicy": "OnFailure",
+                "restartState": "Restarting",
+                "restartCount": 4,
+                "lastExitReason": "OOMKilled",
+            },
+        },
+        {
+            "sandboxID": "sbx-dead",
+            "state": "unknown",
+            "errorReason": "OOMKilled",
+            "restartStatus": {
+                "restartPolicy": "OnFailure",
+                "restartState": "GaveUp",
+                "restartCount": 5,
+                "lastExitReason": "OOMKilled",
+            },
+        },
+    ]
+    adapter = _adapter(monkeypatch, platform)
+    monkeypatch.setattr("src.infra.sandbox._adapters.time.sleep", lambda _s: None)
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(CubeSandboxRestartError) as exc_info:
+            adapter.get_sandbox("sbx-dead")
+
+    err = exc_info.value
+    assert err.state == "unknown"
+    assert err.restart_state == "gaveup"
+    assert err.error_reason == "OOMKilled"
+    assert any("stopped restarting" in r.message for r in caplog.records)
+
+
 def test_get_sandbox_reraises_409_when_restart_gave_up(monkeypatch):
     platform = _Platform({"sbx-dead": "unknown"})
     platform.connect_error = ApiError("sandbox sbx-dead is not connectable in state 'stopped'", 409)

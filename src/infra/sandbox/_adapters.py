@@ -4,8 +4,10 @@ Provides thin lifecycle adapters for E2B, CubeSandbox and boxd platforms,
 plus state taxonomy constants used across the sandbox subsystem.
 """
 
+import asyncio
 import os
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -92,6 +94,184 @@ def cube_restart_state(info: dict[str, Any] | None) -> str:
 def is_cube_restarting(info: dict[str, Any] | None) -> bool:
     """判断沙箱是否正处于 CubeSandbox 平台自动重启/退避等待中。"""
     return cube_restart_state(info) in CUBE_RESTARTING_STATES
+
+
+def cube_restart_count(info: dict[str, Any] | None) -> int:
+    """从 CubeAPI 沙箱详情提取 ``restartStatus.restartCount``（无效或缺失返回 0）。"""
+    if not isinstance(info, dict):
+        return 0
+    restart_status = info.get("restartStatus")
+    if not isinstance(restart_status, dict):
+        return 0
+    raw = restart_status.get("restartCount")
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return 0
+    return max(raw, 0)
+
+
+def _cube_error_reason(info: dict[str, Any] | None) -> str | None:
+    if not isinstance(info, dict):
+        return None
+    reason = info.get("errorReason")
+    if reason:
+        return str(reason)
+    restart_status = info.get("restartStatus")
+    if isinstance(restart_status, dict):
+        last_exit = restart_status.get("lastExitReason")
+        if last_exit:
+            return str(last_exit)
+    return None
+
+
+class CubeSandboxRestartError(RuntimeError):
+    """CubeSandbox 自动重启等待失败（终态、超时或控制面查询异常）。"""
+
+    def __init__(
+        self,
+        sandbox_id: str,
+        message: str,
+        *,
+        state: str = "",
+        restart_state: str = "",
+        error_reason: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.sandbox_id = sandbox_id
+        self.state = state
+        self.restart_state = restart_state
+        self.error_reason = error_reason
+
+
+def _check_cube_restart_poll(
+    sandbox_id: str,
+    info: dict[str, Any],
+    *,
+    deadline: float,
+    timeout: float,
+) -> dict[str, Any] | None:
+    """评估单次重启轮询结果：恢复则返回 info，仍重启返回 None，失败或超时抛异常。"""
+    state = str(info.get("state", "")).lower()
+    restart_state = cube_restart_state(info)
+    error_reason = _cube_error_reason(info)
+    if not is_cube_restarting(info):
+        if state in READY_STATES:
+            logger.info("[CubeSandbox] Sandbox %s recovered to running after restart", sandbox_id)
+            return info
+        logger.warning(
+            "[CubeSandbox] Sandbox %s stopped restarting "
+            "(state=%s restart_state=%s error_reason=%s)",
+            sandbox_id,
+            state or "unknown",
+            restart_state or "none",
+            error_reason or "none",
+        )
+        raise CubeSandboxRestartError(
+            sandbox_id,
+            f"Sandbox {sandbox_id} stopped restarting "
+            f"(state={state or 'unknown'}, restartState={restart_state or 'none'}, "
+            f"errorReason={error_reason or 'none'})",
+            state=state,
+            restart_state=restart_state,
+            error_reason=error_reason,
+        )
+    if time.monotonic() >= deadline:
+        logger.warning(
+            "[CubeSandbox] Timed out after %.1fs waiting for sandbox %s to restart "
+            "(state=%s restart_state=%s error_reason=%s)",
+            timeout,
+            sandbox_id,
+            state or "unknown",
+            restart_state or "none",
+            error_reason or "none",
+        )
+        raise CubeSandboxRestartError(
+            sandbox_id,
+            f"Timed out after {timeout:.1f}s waiting for sandbox {sandbox_id} to restart "
+            f"(state={state or 'unknown'}, restartState={restart_state or 'none'}, "
+            f"errorReason={error_reason or 'none'})",
+            state=state,
+            restart_state=restart_state,
+            error_reason=error_reason,
+        )
+    return None
+
+
+def wait_for_cube_restart(
+    sandbox_id: str,
+    get_info: Callable[[], dict[str, Any]],
+    *,
+    timeout: float | None = None,
+    poll_interval: float | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> dict[str, Any]:
+    """同步轮询控制面等待处于 Restarting/BackOff 的沙箱恢复到 running。"""
+    effective_timeout = CUBE_RESTART_WAIT_TIMEOUT if timeout is None else timeout
+    effective_poll = CUBE_RESTART_POLL_INTERVAL if poll_interval is None else poll_interval
+    do_sleep = time.sleep if sleep_fn is None else sleep_fn
+    deadline = time.monotonic() + effective_timeout
+    while True:
+        try:
+            info = get_info()
+        except Exception as e:
+            logger.warning(
+                "[CubeSandbox] Failed polling restart status for %s: %s",
+                sandbox_id,
+                e,
+            )
+            raise CubeSandboxRestartError(
+                sandbox_id,
+                f"Failed polling restart status for sandbox {sandbox_id}: {e}",
+                state="unknown",
+                restart_state="",
+                error_reason=str(e),
+            ) from e
+        recovered = _check_cube_restart_poll(
+            sandbox_id,
+            info,
+            deadline=deadline,
+            timeout=effective_timeout,
+        )
+        if recovered is not None:
+            return recovered
+        do_sleep(effective_poll)
+
+
+async def await_cube_restart(
+    sandbox_id: str,
+    get_info: Callable[[], dict[str, Any]],
+    *,
+    timeout: float | None = None,
+    poll_interval: float | None = None,
+) -> dict[str, Any]:
+    """异步轮询控制面等待处于 Restarting/BackOff 的沙箱恢复到 running。"""
+    effective_timeout = CUBE_RESTART_WAIT_TIMEOUT if timeout is None else timeout
+    effective_poll = CUBE_RESTART_POLL_INTERVAL if poll_interval is None else poll_interval
+    deadline = time.monotonic() + effective_timeout
+    while True:
+        try:
+            info = await asyncio.to_thread(get_info)
+        except Exception as e:
+            logger.warning(
+                "[CubeSandbox] Failed polling restart status for %s: %s",
+                sandbox_id,
+                e,
+            )
+            raise CubeSandboxRestartError(
+                sandbox_id,
+                f"Failed polling restart status for sandbox {sandbox_id}: {e}",
+                state="unknown",
+                restart_state="",
+                error_reason=str(e),
+            ) from e
+        recovered = _check_cube_restart_poll(
+            sandbox_id,
+            info,
+            deadline=deadline,
+            timeout=effective_timeout,
+        )
+        if recovered is not None:
+            return recovered
+        await asyncio.sleep(effective_poll)
 
 
 def _is_already_paused_error(error: Exception) -> bool:
@@ -380,48 +560,17 @@ class CubeSandboxAdapter:
         self,
         sandbox_id: str,
         *,
-        timeout: float = CUBE_RESTART_WAIT_TIMEOUT,
-        poll_interval: float = CUBE_RESTART_POLL_INTERVAL,
-    ) -> bool:
-        """轮询控制面等待处于 Restarting/BackOff 的沙箱恢复到 running。"""
-        from cubesandbox import SandboxNotFoundError
-
+        timeout: float | None = None,
+        poll_interval: float | None = None,
+    ) -> dict[str, Any]:
+        """轮询控制面等待处于 Restarting/BackOff 的沙箱恢复到 running，失败抛异常。"""
         handle = self.handle_for(sandbox_id)
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                info = handle.get_info()
-            except SandboxNotFoundError:
-                return False
-            except Exception as e:
-                logger.warning(
-                    "[CubeSandbox] Failed polling restart status for %s: %s",
-                    sandbox_id,
-                    e,
-                )
-                return False
-            state = str(info.get("state", "")).lower()
-            if not is_cube_restarting(info):
-                if state in READY_STATES:
-                    logger.info(
-                        "[CubeSandbox] Sandbox %s recovered to running after restart", sandbox_id
-                    )
-                    return True
-                logger.warning(
-                    "[CubeSandbox] Sandbox %s stopped restarting (state=%s restart_state=%s)",
-                    sandbox_id,
-                    state,
-                    cube_restart_state(info) or "none",
-                )
-                return False
-            if time.monotonic() >= deadline:
-                logger.warning(
-                    "[CubeSandbox] Timed out after %.1fs waiting for sandbox %s to restart",
-                    timeout,
-                    sandbox_id,
-                )
-                return False
-            time.sleep(poll_interval)
+        return wait_for_cube_restart(
+            sandbox_id,
+            handle.get_info,
+            timeout=timeout,
+            poll_interval=poll_interval,
+        )
 
     def get_sandbox(self, sandbox_id: str) -> object | None:
         from cubesandbox import ApiError, SandboxNotFoundError
@@ -432,7 +581,7 @@ class CubeSandboxAdapter:
             sandbox = cube_class.connect(sandbox_id, config=self._get_config())
         except SandboxNotFoundError:
             return None
-        except ApiError:
+        except ApiError as api_error:
             # OOM/崩溃后处于 Restarting/BackOff 期间 connect 可能短暂报 409/503；
             # 检查控制面确认在自动重启中则等待恢复后重连。
             try:
@@ -448,8 +597,10 @@ class CubeSandboxAdapter:
                 sandbox_id,
                 cube_restart_state(info),
             )
-            if not self._wait_for_restart(sandbox_id):
-                raise
+            try:
+                self._wait_for_restart(sandbox_id)
+            except CubeSandboxRestartError:
+                raise api_error from None
             try:
                 return cube_class.connect(sandbox_id, config=self._get_config())
             except SandboxNotFoundError:
