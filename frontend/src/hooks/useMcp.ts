@@ -1,9 +1,7 @@
 import { useState, useCallback, useEffect } from "react";
 import i18n from "i18next";
-import {
-  authFetch,
-  SERVER_BUDGET_FETCH_TIMEOUT_MS,
-} from "../services/api/fetch";
+import { authFetch } from "../services/api/fetch";
+import { SERVER_BUDGET_FETCH_TIMEOUT_MS } from "../services/api/timeouts";
 import { API_BASE } from "../services/api/config";
 import type {
   MCPServerResponse,

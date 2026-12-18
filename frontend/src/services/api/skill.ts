@@ -9,7 +9,8 @@
  */
 
 import { API_BASE } from "./config";
-import { authFetch, LONG_REQUEST_FETCH_TIMEOUT_MS } from "./fetch";
+import { authFetch } from "./fetch";
+import { LONG_REQUEST_FETCH_TIMEOUT_MS } from "./timeouts";
 import type {
   UserSkillDetail,
   SkillFileResponse,

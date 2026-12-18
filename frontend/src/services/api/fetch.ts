@@ -11,6 +11,17 @@ import {
   clearAuthState,
 } from "./tokenManager";
 import { parseErrorDetail, translateApiError } from "../../utils/backendErrors";
+import {
+  DEFAULT_AUTH_FETCH_TIMEOUT_MS,
+  LONG_REQUEST_FETCH_TIMEOUT_MS,
+  SERVER_BUDGET_FETCH_TIMEOUT_MS,
+} from "./timeouts";
+
+export {
+  DEFAULT_AUTH_FETCH_TIMEOUT_MS,
+  LONG_REQUEST_FETCH_TIMEOUT_MS,
+  SERVER_BUDGET_FETCH_TIMEOUT_MS,
+};
 
 // ============================================
 // 带认证的 fetch 封装
@@ -111,17 +122,6 @@ export async function authFetchResponse(
 
   return response;
 }
-
-export const DEFAULT_AUTH_FETCH_TIMEOUT_MS = 30_000;
-/**
- * Exceeds the 30s server-side budget (MCP_SERVER_LOAD_TIMEOUT / SANDBOX_LOCAL_ACK_TIMEOUT)
- * so structured soft-failure and timeout errors reach the UI before client abort (issue #1410).
- */
-export const SERVER_BUDGET_FETCH_TIMEOUT_MS = 60_000;
-/**
- * Extended ceiling for multi-request remote operations such as GitHub skill preview/install.
- */
-export const LONG_REQUEST_FETCH_TIMEOUT_MS = 180_000;
 
 export async function authFetch<T>(
   url: string,

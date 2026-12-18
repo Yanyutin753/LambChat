@@ -18,7 +18,8 @@ import type {
   MCPToolPolicyUpdate,
 } from "../../types";
 import { API_BASE } from "./config";
-import { authFetch, SERVER_BUDGET_FETCH_TIMEOUT_MS } from "./fetch";
+import { authFetch } from "./fetch";
+import { SERVER_BUDGET_FETCH_TIMEOUT_MS } from "./timeouts";
 
 export const mcpApi = {
   /**
