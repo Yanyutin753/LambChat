@@ -121,8 +121,11 @@ class LambChatOpenAIChatModel(QuotaChatMixin, ChatOpenAI):
         self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any
     ) -> dict:
         messages = self._convert_input(input_).to_messages()
-        if not self._use_responses_api({**self._default_params, **kwargs}):
-            messages = chat_file_url_references(messages)
+        # file+URL 毒块（外部注入历史，自有路径不产生）在 chat/completions 与
+        # Responses 两种载荷下都会被严格校验的端点整体 400 拒绝（#1253 chat 线、
+        # #1402 Responses 线：第三方 Responses 网关同样不接受 remote file URL），
+        # 统一降级为文本引用；file_id/base64 形态保留不动。
+        messages = chat_file_url_references(messages)
         payload = super()._get_request_payload(messages, stop=stop, **kwargs)
         # 历史回传的 reasoning/function_call 等输出 item 带 status 只读字段，
         # 严格校验的端点会整体 400（生产 2026-09-17：input[13].status），
