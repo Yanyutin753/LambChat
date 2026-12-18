@@ -1,6 +1,9 @@
 import { useState, useCallback, useEffect } from "react";
 import i18n from "i18next";
-import { authFetch } from "../services/api/fetch";
+import {
+  authFetch,
+  SERVER_BUDGET_FETCH_TIMEOUT_MS,
+} from "../services/api/fetch";
 import { API_BASE } from "../services/api/config";
 import type {
   MCPServerResponse,
@@ -211,7 +214,7 @@ export function useMCP(options?: { listParams?: MCPListParams }) {
         const baseUrl = isSystem ? ADMIN_MCP_API_BASE : MCP_API_BASE;
         const data: MCPServerRetestResponse = await authFetch(
           `${baseUrl}/${encodeURIComponent(name)}/retest`,
-          { method: "POST" },
+          { method: "POST", timeoutMs: SERVER_BUDGET_FETCH_TIMEOUT_MS },
         );
         await fetchServers();
         return data;

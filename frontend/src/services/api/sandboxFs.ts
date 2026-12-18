@@ -6,7 +6,11 @@
  */
 
 import { API_BASE } from "./config";
-import { authFetch, authFetchResponse } from "./fetch";
+import {
+  authFetch,
+  authFetchResponse,
+  SERVER_BUDGET_FETCH_TIMEOUT_MS,
+} from "./fetch";
 import { waitForSessionWorkspace } from "./sessionWorkspace";
 
 /** fs/list 条目：path 为工作区内相对路径（posix 风格）。 */
@@ -54,6 +58,7 @@ export const sandboxFsApi = {
     }
     return authFetch<SandboxFsListResult>(
       `${API_BASE}/api/sandbox/fs/list?${query.toString()}`,
+      { timeoutMs: SERVER_BUDGET_FETCH_TIMEOUT_MS },
     );
   },
 
@@ -110,6 +115,7 @@ export const sandboxCloudFsApi: WorkspaceFsSource = {
     }
     return authFetch<SandboxFsListResult>(
       `${API_BASE}/api/sandbox/fs/cloud/list?${query.toString()}`,
+      { timeoutMs: SERVER_BUDGET_FETCH_TIMEOUT_MS },
     );
   },
 

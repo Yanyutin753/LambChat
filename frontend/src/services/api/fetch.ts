@@ -113,13 +113,26 @@ export async function authFetchResponse(
 }
 
 export const DEFAULT_AUTH_FETCH_TIMEOUT_MS = 30_000;
+/**
+ * Exceeds the 30s server-side budget (MCP_SERVER_LOAD_TIMEOUT / SANDBOX_LOCAL_ACK_TIMEOUT)
+ * so structured soft-failure and timeout errors reach the UI before client abort (issue #1410).
+ */
+export const SERVER_BUDGET_FETCH_TIMEOUT_MS = 60_000;
+/**
+ * Extended ceiling for multi-request remote operations such as GitHub skill preview/install.
+ */
+export const LONG_REQUEST_FETCH_TIMEOUT_MS = 180_000;
 
 export async function authFetch<T>(
   url: string,
   options: FetchOptions & { timeoutMs?: number } = {},
 ): Promise<T> {
-  const { timeoutMs = DEFAULT_AUTH_FETCH_TIMEOUT_MS, ...requestOptions } =
-    options;
+  const {
+    timeoutMs = options.body instanceof FormData
+      ? 0
+      : DEFAULT_AUTH_FETCH_TIMEOUT_MS,
+    ...requestOptions
+  } = options;
   const controller = timeoutMs ? new AbortController() : null;
   const abort = () => controller?.abort(options.signal?.reason);
   if (options.signal?.aborted) abort();
@@ -128,7 +141,10 @@ export async function authFetch<T>(
     ? setTimeout(
         () =>
           controller.abort(
-            new DOMException("Request timed out", "TimeoutError"),
+            new DOMException(
+              i18n.t("backendErrors.requestTimedOut", "Request timed out"),
+              "TimeoutError",
+            ),
           ),
         timeoutMs,
       )

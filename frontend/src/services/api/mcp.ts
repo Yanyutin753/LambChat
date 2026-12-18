@@ -18,7 +18,7 @@ import type {
   MCPToolPolicyUpdate,
 } from "../../types";
 import { API_BASE } from "./config";
-import { authFetch } from "./fetch";
+import { authFetch, SERVER_BUDGET_FETCH_TIMEOUT_MS } from "./fetch";
 
 export const mcpApi = {
   /**
@@ -126,6 +126,7 @@ export const mcpApi = {
       `${base}/${encodeURIComponent(name)}/retest`,
       {
         method: "POST",
+        timeoutMs: SERVER_BUDGET_FETCH_TIMEOUT_MS,
       },
     );
   },
@@ -153,6 +154,9 @@ export const mcpApi = {
   async discoverTools(name: string): Promise<MCPToolDiscoveryResponse> {
     return authFetch<MCPToolDiscoveryResponse>(
       `${API_BASE}/api/mcp/${encodeURIComponent(name)}/tools`,
+      {
+        timeoutMs: SERVER_BUDGET_FETCH_TIMEOUT_MS,
+      },
     );
   },
 
