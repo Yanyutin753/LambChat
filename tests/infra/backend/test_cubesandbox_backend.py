@@ -815,3 +815,204 @@ def test_cubesandbox_wake_waits_when_state_is_running_but_restart_state_is_resta
 
     assert resume_calls == []
     assert len(sleep_calls) >= 1
+
+
+def test_cubesandbox_wake_raises_on_restart_timeout_and_logs(monkeypatch, caplog) -> None:
+    import logging
+
+    from src.infra.backend.cubesandbox import CubeSandboxBackend
+    from src.infra.sandbox._adapters import CubeSandboxRestartError
+
+    sandbox = _FakeCubeSandbox()
+    timeout_calls: list[int] = []
+    closed: list[bool] = []
+    sandbox._client = type("_Client", (), {"close": lambda self: closed.append(True)})()  # type: ignore[attr-defined]
+    sandbox.get_info = lambda: {  # type: ignore[attr-defined]
+        "sandboxID": "cube-test",
+        "state": "unknown",
+        "errorReason": "OOMKilled",
+        "restartStatus": {
+            "restartPolicy": "OnFailure",
+            "restartState": "Restarting",
+            "restartCount": 1,
+            "lastExitReason": "OOMKilled",
+        },
+    }
+    sandbox.set_timeout = lambda timeout: timeout_calls.append(timeout)  # type: ignore[attr-defined]
+
+    backend = CubeSandboxBackend(sandbox=sandbox, timeout=1800, work_dir="/w")
+    monkeypatch.setattr("src.infra.backend.cubesandbox.CUBE_RESTART_WAIT_TIMEOUT", 0.0)
+    monkeypatch.setattr("src.infra.backend.cubesandbox.time.sleep", lambda _s: None)
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(CubeSandboxRestartError) as exc_info:
+            backend._wake_sandbox()
+
+    err = exc_info.value
+    assert err.state == "unknown"
+    assert err.restart_state == "restarting"
+    assert err.error_reason == "OOMKilled"
+    assert closed == []
+    assert timeout_calls == []
+    assert any("Timed out" in r.message for r in caplog.records)
+
+
+def test_cubesandbox_wake_raises_on_restart_gave_up_and_poll_error(monkeypatch, caplog) -> None:
+    import logging
+
+    from src.infra.backend.cubesandbox import CubeSandboxBackend
+    from src.infra.sandbox._adapters import CubeSandboxRestartError
+
+    sandbox = _FakeCubeSandbox()
+    infos = [
+        {
+            "sandboxID": "cube-test",
+            "state": "unknown",
+            "errorReason": "OOMKilled",
+            "restartStatus": {
+                "restartPolicy": "OnFailure",
+                "restartState": "Restarting",
+                "restartCount": 4,
+                "lastExitReason": "OOMKilled",
+            },
+        },
+        {
+            "sandboxID": "cube-test",
+            "state": "unknown",
+            "errorReason": "OOMKilled",
+            "restartStatus": {
+                "restartPolicy": "OnFailure",
+                "restartState": "GaveUp",
+                "restartCount": 5,
+                "lastExitReason": "OOMKilled",
+            },
+        },
+    ]
+    sandbox.get_info = lambda: infos.pop(0) if len(infos) > 1 else infos[0]  # type: ignore[attr-defined]
+    backend = CubeSandboxBackend(sandbox=sandbox, timeout=1800, work_dir="/w")
+    monkeypatch.setattr("src.infra.backend.cubesandbox.time.sleep", lambda _s: None)
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(CubeSandboxRestartError) as exc_info:
+            backend._wake_sandbox()
+
+    assert exc_info.value.restart_state == "gaveup"
+    assert any("stopped restarting" in r.message for r in caplog.records)
+
+    # Polling exception in get_info is caught, logged, and raised as CubeSandboxRestartError
+    calls = {"n": 0}
+
+    def _flaky_info():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {
+                "sandboxID": "cube-test",
+                "state": "unknown",
+                "restartStatus": {"restartState": "Restarting"},
+            }
+        raise RuntimeError("control plane unavailable")
+
+    sandbox.get_info = _flaky_info  # type: ignore[attr-defined]
+    with pytest.raises(CubeSandboxRestartError, match="control plane unavailable"):
+        backend._wake_sandbox()
+
+
+def test_cubesandbox_wake_running_without_restart_does_not_close_shared_client() -> None:
+    from src.infra.backend.cubesandbox import CubeSandboxBackend
+
+    sandbox = _FakeCubeSandbox()
+    closed: list[bool] = []
+    timeout_calls: list[int] = []
+    client = type("_Client", (), {"close": lambda self: closed.append(True)})()
+    sandbox._client = client  # type: ignore[attr-defined]
+    sandbox._data = {"state": "running", "restartStatus": {"restartCount": 1}}  # type: ignore[attr-defined]
+    sandbox.get_info = lambda: {  # type: ignore[attr-defined]
+        "sandboxID": "cube-test",
+        "state": "running",
+        "restartStatus": {"restartState": "Running", "restartCount": 1},
+    }
+    sandbox.set_timeout = lambda timeout: timeout_calls.append(timeout)  # type: ignore[attr-defined]
+
+    backend = CubeSandboxBackend(sandbox=sandbox, timeout=1800, work_dir="/w")
+    backend._wake_sandbox()
+
+    assert closed == []
+    assert sandbox._client is client  # type: ignore[attr-defined]
+    assert timeout_calls == [1800]
+
+    # Once restartCount actually advances, stale client IS reset once, not on subsequent normal wakes.
+    sandbox.get_info = lambda: {  # type: ignore[attr-defined]
+        "sandboxID": "cube-test",
+        "state": "running",
+        "restartStatus": {"restartState": "Running", "restartCount": 2},
+    }
+    backend._wake_sandbox()
+    assert closed == [True]
+    assert sandbox._client is None  # type: ignore[attr-defined]
+
+    new_client = type("_Client", (), {"close": lambda self: closed.append(True)})()
+    sandbox._client = new_client  # type: ignore[attr-defined]
+    backend._wake_sandbox()
+    assert closed == [True]
+    assert sandbox._client is new_client  # type: ignore[attr-defined]
+
+
+async def test_cubesandbox_awake_sandbox_async_waits_for_restart_before_reconnect(
+    monkeypatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from src.infra.backend.cubesandbox import CubeSandboxBackend
+    from src.infra.sandbox._adapters import CubeSandboxRestartError
+
+    sandbox = _FakeCubeSandbox()
+    events: list[str] = []
+    infos = [
+        {
+            "sandboxID": "cube-test",
+            "state": "unknown",
+            "restartStatus": {"restartState": "Restarting", "restartCount": 1},
+        },
+        {
+            "sandboxID": "cube-test",
+            "state": "running",
+            "restartStatus": {"restartState": "Running", "restartCount": 1},
+        },
+    ]
+
+    def _get_info():
+        info = infos.pop(0) if len(infos) > 1 else infos[0]
+        events.append(f"info:{info['state']}")
+        return info
+
+    sandbox.get_info = _get_info  # type: ignore[attr-defined]
+    backend = CubeSandboxBackend(sandbox=sandbox, timeout=1800, work_dir="/w")
+
+    async def _fake_async_sandbox():
+        events.append("async_connect")
+        return object()
+
+    monkeypatch.setattr(backend, "_async_sandbox", _fake_async_sandbox)
+    monkeypatch.setattr("src.infra.sandbox._adapters.asyncio.sleep", AsyncMock())
+
+    await backend._awake_sandbox_async()
+
+    assert events == ["info:unknown", "info:running", "async_connect"]
+    assert backend._async_init_failures == 0
+
+    # When restart fails terminally, raises before async reconnect so async lane is not disabled.
+    sandbox.get_info = lambda: {  # type: ignore[attr-defined]
+        "sandboxID": "cube-test",
+        "state": "unknown",
+        "errorReason": "OOMKilled",
+        "restartStatus": {"restartState": "Restarting", "restartCount": 2},
+    }
+    connect_mock = AsyncMock()
+    monkeypatch.setattr(backend, "_async_sandbox", connect_mock)
+    monkeypatch.setattr("src.infra.backend.cubesandbox.CUBE_RESTART_WAIT_TIMEOUT", 0.0)
+
+    with pytest.raises(CubeSandboxRestartError):
+        await backend._awake_sandbox_async()
+
+    connect_mock.assert_not_awaited()
+    assert backend._async_init_failures == 0
