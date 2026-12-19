@@ -2453,3 +2453,84 @@ async def test_exec_cancellation_signals_executor_cancel_event(tmp_path):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert await asyncio.to_thread(observed_cancel.wait, 1.0)
+
+
+async def test_run_daemon_bounds_hung_stream_and_client_close_during_reconnect(monkeypatch):
+    monkeypatch.setattr(daemon_module, "_CLOSE_TIMEOUT_S", 0.05)
+
+    class HungCalls:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            await asyncio.Event().wait()
+
+    class HungCloseClient(FakeClient):
+        async def connect(self):
+            return {"sandbox_id": "sbx-hung"}, HungCalls()
+
+        async def close(self):
+            await asyncio.Event().wait()
+
+    second_connected = asyncio.Event()
+
+    class RecoveringClient(FakeClient):
+        async def connect(self):
+            second_connected.set()
+            raise TransportAuthError("stop-loop")
+
+    sleep = SleepRecorder()
+    await asyncio.wait_for(
+        _run(
+            _cfg(),
+            FakeFactory([HungCloseClient(), RecoveringClient()]),
+            executor=FakeExecutor(),
+            auditor=MemoryAuditor(),
+            sleep=sleep,
+        ),
+        timeout=1.0,
+    )
+    assert second_connected.is_set()
+
+
+async def test_handle_channel_bounds_hung_desktop_control_finish(monkeypatch):
+    from lambchat_sandbox import desktop_control
+
+    monkeypatch.setattr(daemon_module, "_CLEANUP_TIMEOUT_S", 0.05)
+
+    class HungControl:
+        owner = ("session", "run")
+        paused = False
+
+        async def finish(self, reason: str) -> None:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(desktop_control, "local_control", lambda **kwargs: HungControl())
+    await asyncio.wait_for(
+        daemon_module._handle_channel(
+            FakeClient(),
+            _aiter([]),
+            cfg=_cfg(),
+            executor=FakeExecutor(),
+            auditor=MemoryAuditor(),
+        ),
+        timeout=0.5,
+    )
+
+
+async def test_wake_aware_backoff_sleep_returns_early_after_wall_clock_jump(monkeypatch):
+    monkeypatch.setattr(daemon_module, "_WAKE_POLL_S", 0.02)
+    monkeypatch.setattr(daemon_module, "_SLEEP_JUMP_THRESHOLD_S", 15.0)
+
+    real_time = time.time
+    ticks = {"n": 0}
+
+    def fake_wall_time() -> float:
+        ticks["n"] += 1
+        return real_time() + (60.0 if ticks["n"] >= 2 else 0.0)
+
+    monkeypatch.setattr(daemon_module, "_wall_time", fake_wall_time)
+    await asyncio.wait_for(daemon_module._sleep_with_wake_detection(60.0), timeout=0.5)

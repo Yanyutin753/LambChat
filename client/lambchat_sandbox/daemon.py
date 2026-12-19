@@ -83,8 +83,37 @@ _EXEC_ACK_DELAY_S = 8.0
 _RECENT_CALL_IDS_MAX = 512
 _TRANSFER_CONCURRENCY = 8
 _MAX_PENDING_CALLS = 64
+_CLOSE_TIMEOUT_S = 5.0
+_CLEANUP_TIMEOUT_S = 10.0
+_WAKE_POLL_S = 2.0
+_SLEEP_JUMP_THRESHOLD_S = 15.0
 _CUA_WORKER = CuaWorker()
 _TRANSFER_OPS = STREAM_OPS | {"fs_upload", "fs_download"}
+
+
+def _wall_time() -> float:
+    return time.time()
+
+
+async def _sleep_with_wake_detection(delay: float) -> None:
+    """可感知系统休眠唤醒的退避等待：休眠唤醒造成墙钟前跳时提前结束等待并重连。"""
+    if delay <= 0:
+        return
+    deadline = time.monotonic() + delay
+    last_mono = time.monotonic()
+    last_wall = _wall_time()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(min(_WAKE_POLL_S, remaining))
+        mono_now = time.monotonic()
+        wall_now = _wall_time()
+        wall_jump = (wall_now - last_wall) - (mono_now - last_mono)
+        last_mono = mono_now
+        last_wall = wall_now
+        if wall_jump >= _SLEEP_JUMP_THRESHOLD_S:
+            return
 
 
 class _CallDedupe:
@@ -240,7 +269,11 @@ async def run_daemon(
                     await _silently_aclose(calls)
             attempt += 1
             # 保留当前 client（流已关但 httpx 连接池可用）跨退避窗口：取消时仍能 post_offline
-            await sleep_fn(backoff_delay(attempt))
+            delay = backoff_delay(attempt)
+            if sleep_fn is asyncio.sleep:
+                await _sleep_with_wake_detection(delay)
+            else:
+                await sleep_fn(delay)
     finally:
         _remove_signal_handlers(installed)
         if client is not None:
@@ -391,10 +424,13 @@ async def _handle_channel(
         control = local_control(cleanup=_CUA_WORKER.close)
         if control and control.owner:
             control.paused = True
-            await control.finish("disconnected")
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(_CLEANUP_TIMEOUT_S):
+                    await control.finish("disconnected")
         else:
             with contextlib.suppress(Exception):
-                await _CUA_WORKER.close()
+                async with asyncio.timeout(_CLEANUP_TIMEOUT_S):
+                    await _CUA_WORKER.close()
 
 
 def _transfer_path(call: ToolCall, cfg: SandboxConfig) -> Path | None:
@@ -1033,14 +1069,16 @@ async def _graceful_shutdown(client: ChannelClient, auditor: Auditor) -> None:
 
 async def _silently_close(client: ChannelClient) -> None:
     with contextlib.suppress(Exception):
-        await client.close()
+        async with asyncio.timeout(_CLOSE_TIMEOUT_S):
+            await client.close()
 
 
 async def _silently_aclose(calls: AsyncIterator[ToolCall]) -> None:
     aclose = getattr(calls, "aclose", None)
     if callable(aclose):
         with contextlib.suppress(Exception):
-            await aclose()
+            async with asyncio.timeout(_CLOSE_TIMEOUT_S):
+                await aclose()
 
 
 def _install_sigterm_cancel() -> list:
