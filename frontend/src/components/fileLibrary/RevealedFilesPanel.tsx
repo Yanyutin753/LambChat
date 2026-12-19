@@ -69,7 +69,8 @@ function RevealedFilesContent({
   const [previewFiles, setPreviewFiles] = useState<RevealedFileItem[]>([]);
   const [imageViewerFile, setImageViewerFile] =
     useState<RevealedFileItem | null>(null);
-  const [videoViewerSrc, setVideoViewerSrc] = useState<string | null>(null);
+  const [videoViewerFile, setVideoViewerFile] =
+    useState<RevealedFileItem | null>(null);
   const [excalidrawViewerFile, setExcalidrawViewerFile] =
     useState<RevealedFileItem | null>(null);
 
@@ -144,7 +145,7 @@ function RevealedFilesContent({
         return;
       }
       if (file.url && (file.file_type === "video" || isVideoFile(ext))) {
-        setVideoViewerSrc(getFullUrl(file.url) ?? file.url);
+        setVideoViewerFile(file);
         return;
       }
       if (file.url && isExcalidrawFile(ext)) {
@@ -181,7 +182,10 @@ function RevealedFilesContent({
       setImageViewerFile(imagePreviewNavigation.next);
     }
   }, [imagePreviewNavigation.next]);
-  const handleVideoViewerClose = useCallback(() => setVideoViewerSrc(null), []);
+  const handleVideoViewerClose = useCallback(
+    () => setVideoViewerFile(null),
+    [],
+  );
   const handleExcalidrawViewerClose = useCallback(
     () => setExcalidrawViewerFile(null),
     [],
@@ -308,10 +312,11 @@ function RevealedFilesContent({
       )}
 
       {/* Video fullscreen viewer */}
-      {videoViewerSrc && (
+      {videoViewerFile?.url && (
         <VideoViewer
-          src={videoViewerSrc}
-          isOpen={!!videoViewerSrc}
+          src={getFullUrl(videoViewerFile.url) ?? videoViewerFile.url}
+          title={videoViewerFile.file_name}
+          isOpen={!!videoViewerFile}
           onClose={handleVideoViewerClose}
         />
       )}

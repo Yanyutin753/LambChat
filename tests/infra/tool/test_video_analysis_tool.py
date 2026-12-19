@@ -193,7 +193,7 @@ async def test_native_video_preview_reuses_analysis_bytes_and_registers_owner(
     assert result["success"] is True
     preview_url = result["videos"][0]["preview_url"]
     assert preview_url == f"https://app.example.com/api/upload/file/{uploaded.key}"
-    register.assert_awaited_once_with(uploaded, "user-1", "session-1")
+    register.assert_awaited_once_with(uploaded, "user-1", "session-1", filename="video-preview.mp4")
     backend.adownload_files.assert_awaited_once_with([path])
 
 

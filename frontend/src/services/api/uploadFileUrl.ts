@@ -1,12 +1,60 @@
-import { getFullUrl } from "./config";
+import { buildUploadProxyUrlFromKey, getFullUrl } from "./config";
 import { decodeToken, getAccessToken } from "./token";
+import {
+  isOpaqueStorageFileName,
+  safeDecodeURIComponent,
+  stripUploadedFileNamePrefix,
+} from "../../components/documents/utils/fileTypeChecks";
 
 const FILE_PREFIX = "/api/upload/file/";
 const CAPABILITY_SECONDS = 3600;
 const MAX_ENTRIES = 128;
 const capabilities = new Map<string, { url: string; expiresAt: number }>();
 const inflight = new Map<string, Promise<string>>();
+const fileNames = new Map<string, string>();
 let cacheAccount: string | null | undefined;
+
+function uploadCacheKeyForSource(source?: string): string | null {
+  if (!source) return null;
+  const url =
+    getOwnUploadFileUrl(source) ||
+    getOwnUploadFileUrl(buildUploadProxyUrlFromKey(source));
+  if (!url) return null;
+  const key = safeDecodeURIComponent(url.pathname.slice(FILE_PREFIX.length));
+  return key ? `${url.origin}/${key}` : null;
+}
+
+function syncUploadFileAccount(): string | null {
+  const account = typeof localStorage === "undefined" ? null : getAccessToken();
+  if (cacheAccount !== account) {
+    capabilities.clear();
+    inflight.clear();
+    fileNames.clear();
+    cacheAccount = account;
+  }
+  return account;
+}
+
+export function rememberUploadFileName(
+  source?: string,
+  filename?: string | null,
+): void {
+  if (!source || !filename) return;
+  const cleaned = stripUploadedFileNamePrefix(filename);
+  if (!cleaned || isOpaqueStorageFileName(cleaned)) return;
+  syncUploadFileAccount();
+  const cacheKey = uploadCacheKeyForSource(source);
+  if (!cacheKey) return;
+  fileNames.set(cacheKey, cleaned);
+  trimCache(fileNames);
+}
+
+export function getCachedUploadFileName(source?: string): string | null {
+  syncUploadFileAccount();
+  const cacheKey = uploadCacheKeyForSource(source);
+  if (!cacheKey) return null;
+  return fileNames.get(cacheKey) ?? null;
+}
 
 export function getOwnUploadFileUrl(source?: string): URL | null {
   if (!source) return null;
@@ -70,12 +118,7 @@ export async function resolveUploadFileUrl(source: string): Promise<string> {
   if (!needsUploadFileCapability(source)) return source;
   const url = getOwnUploadFileUrl(source)!;
   const key = decodeURIComponent(url.pathname.slice(FILE_PREFIX.length));
-  const account = typeof localStorage === "undefined" ? null : getAccessToken();
-  if (cacheAccount !== account) {
-    capabilities.clear();
-    inflight.clear();
-    cacheAccount = account;
-  }
+  const account = syncUploadFileAccount();
   if (!account) throw new Error("File unavailable: authentication required");
   const cacheKey = `${url.origin}/${key}`;
   const cached = capabilities.get(cacheKey);
@@ -100,6 +143,7 @@ export async function resolveUploadFileUrl(source: string): Promise<string> {
           throw new Error(`File unavailable: ${response.status}`);
         const result = (await response.json()) as {
           url?: string;
+          filename?: string | null;
           error?: string;
         };
         if (!result.url || result.error) throw new Error("File unavailable");
@@ -114,6 +158,9 @@ export async function resolveUploadFileUrl(source: string): Promise<string> {
         )
           throw new Error("Invalid file capability");
         if (cacheAccount === account) {
+          if (typeof result.filename === "string" && result.filename.trim()) {
+            rememberUploadFileName(signed.toString(), result.filename);
+          }
           capabilities.set(cacheKey, {
             url: signed.toString(),
             expiresAt: requestedAt + (CAPABILITY_SECONDS - 60) * 1000,

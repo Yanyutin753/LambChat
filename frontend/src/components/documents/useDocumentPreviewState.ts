@@ -10,7 +10,10 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { resolveUploadFileUrl } from "../../services/api/uploadFileUrl";
+import {
+  getCachedUploadFileName,
+  resolveUploadFileUrl,
+} from "../../services/api/uploadFileUrl";
 import { uploadApi } from "../../services/api";
 import {
   buildUploadProxyUrl,
@@ -23,7 +26,9 @@ import {
   fetchUploadFile,
 } from "./documentFetchCache";
 import {
+  extractBaseFileName,
   getFileExtension,
+  isOpaqueStorageFileName,
   isBinaryFile,
   isImageFile,
   isPdfFile,
@@ -179,7 +184,20 @@ export function useDocumentPreviewState(props: DocumentPreviewProps) {
   }, []);
 
   // File type detection
-  const fileName = path.split("/").pop() || path;
+  const baseFileName = extractBaseFileName(path) || path;
+  const needsDisplayNameHealing =
+    isOpaqueStorageFileName(baseFileName) || !getFileExtension(baseFileName);
+  const [resolvedFileName, setResolvedFileName] = useState<string | null>(
+    () => {
+      if (!needsDisplayNameHealing) return null;
+      const cached =
+        getCachedUploadFileName(signedUrl) ||
+        (s3Key ? getCachedUploadFileName(s3Key) : null);
+      return cached && !isOpaqueStorageFileName(cached) ? cached : null;
+    },
+  );
+  const fileName =
+    (needsDisplayNameHealing && resolvedFileName) || baseFileName;
   const ext = getFileExtension(fileName);
   const binaryFile = isBinaryFile(ext);
   const imageFile = isImageFile(ext);
@@ -279,6 +297,26 @@ export function useDocumentPreviewState(props: DocumentPreviewProps) {
     setArrayBuffer(null);
     setExcalidrawData("");
     setResolvedUrl(null);
+    const initialCachedName = needsDisplayNameHealing
+      ? getCachedUploadFileName(signedUrl) ||
+        (s3Key ? getCachedUploadFileName(s3Key) : null)
+      : null;
+    setResolvedFileName(
+      initialCachedName && !isOpaqueStorageFileName(initialCachedName)
+        ? initialCachedName
+        : null,
+    );
+
+    const syncHealedFileName = (sourceUrl?: string | null) => {
+      if (!needsDisplayNameHealing) return;
+      const healed =
+        getCachedUploadFileName(sourceUrl || undefined) ||
+        getCachedUploadFileName(signedUrl) ||
+        (s3Key ? getCachedUploadFileName(s3Key) : null);
+      if (healed && !isOpaqueStorageFileName(healed)) {
+        setResolvedFileName((current) => (current === healed ? current : healed));
+      }
+    };
 
     const loadContent = async () => {
       if (externalImageUrl) {
@@ -348,6 +386,7 @@ export function useDocumentPreviewState(props: DocumentPreviewProps) {
           if (!resolvedImageFile) url = await resolveUploadFileUrl(url);
           if (cancelled) return;
           setResolvedUrl(url);
+          syncHealedFileName(url);
 
           if (resolvedImageFile) {
             setImageUrl(url);
@@ -360,6 +399,7 @@ export function useDocumentPreviewState(props: DocumentPreviewProps) {
           if (resolvedPdfFile) {
             const buffer = await fetchDocumentArrayBuffer(readUrl);
             if (cancelled) return;
+            syncHealedFileName(readUrl);
             const blob = new Blob([buffer], { type: "application/pdf" });
             const previewUrl = URL.createObjectURL(blob);
             setPdfUrl(previewUrl);
@@ -386,6 +426,7 @@ export function useDocumentPreviewState(props: DocumentPreviewProps) {
             // dxf-viewer 内部裸 fetch 该 URL——先经代理兜底取 blob，OSS 不可达也能渲染
             const cadBuffer = await fetchDocumentArrayBuffer(readUrl);
             if (cancelled) return;
+            syncHealedFileName(readUrl);
             setCadUrl(URL.createObjectURL(new Blob([cadBuffer])));
             setCadKind(dxfFile ? "dxf" : "dwg");
             setData({ content: "", path });
@@ -396,6 +437,7 @@ export function useDocumentPreviewState(props: DocumentPreviewProps) {
           if (pptFile) {
             const buffer = await fetchDocumentArrayBuffer(readUrl);
             if (cancelled) return;
+            syncHealedFileName(readUrl);
             setPptxBuffer(buffer);
             setData({ content: "", path });
             setLoading(false);
@@ -405,6 +447,7 @@ export function useDocumentPreviewState(props: DocumentPreviewProps) {
           if (htmlFile) {
             const text = await fetchDocumentText(readUrl);
             if (cancelled) return;
+            syncHealedFileName(readUrl);
             setHtmlUrl(url);
             setHtmlContent(text);
             setData({ content: "", path });
@@ -415,6 +458,7 @@ export function useDocumentPreviewState(props: DocumentPreviewProps) {
           if (excalidrawFile) {
             const text = await fetchDocumentText(readUrl);
             if (cancelled) return;
+            syncHealedFileName(readUrl);
             setExcalidrawData(text);
             setData({ content: "", path });
             setLoading(false);
@@ -435,11 +479,13 @@ export function useDocumentPreviewState(props: DocumentPreviewProps) {
           } else if (wordPreviewFile || excelFile) {
             const buffer = await fetchDocumentArrayBuffer(readUrl);
             if (cancelled) return;
+            syncHealedFileName(readUrl);
             setArrayBuffer(buffer);
             setData({ content: "", path });
           } else {
             const text = await fetchDocumentText(readUrl);
             if (cancelled) return;
+            syncHealedFileName(readUrl);
             setData({ content: text, path });
           }
           setLoading(false);
@@ -463,6 +509,7 @@ export function useDocumentPreviewState(props: DocumentPreviewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     path,
+    ext,
     content,
     s3Key,
     signedUrl,
@@ -505,7 +552,13 @@ export function useDocumentPreviewState(props: DocumentPreviewProps) {
             buildUploadProxyUrl(downloadUrl, undefined, { force: true }) ||
               downloadUrl,
           );
-          await downloadBlob(await response.blob(), fileName);
+          const downloadName =
+            (isOpaqueStorageFileName(fileName)
+              ? getCachedUploadFileName(response.url || downloadUrl) ||
+                getCachedUploadFileName(downloadUrl) ||
+                (s3Key ? getCachedUploadFileName(s3Key) : null)
+              : null) || fileName;
+          await downloadBlob(await response.blob(), downloadName);
         } catch {
           if (isShellAvailable()) {
             toast.error(t("chat.message.downloadFailed"));

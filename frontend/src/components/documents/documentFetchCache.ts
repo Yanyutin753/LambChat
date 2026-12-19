@@ -1,10 +1,31 @@
 import { decodePreviewText } from "./utils/fileBytesPreview";
 import {
+  parseContentDispositionFilename,
+  safeDecodeURIComponent,
+} from "./utils/fileTypeChecks";
+import {
   getOwnUploadFileUrl,
   isCurrentFileAccount,
+  rememberUploadFileName,
   resolveUploadFileUrl,
 } from "../../services/api/uploadFileUrl";
 import { getAccessToken } from "../../services/api/token";
+
+function captureResponseFileName(url: string, response: Response): void {
+  const customHeader = response.headers?.get?.("x-lambchat-filename");
+  if (customHeader) {
+    const decoded = safeDecodeURIComponent(customHeader).trim();
+    if (decoded) {
+      rememberUploadFileName(url, decoded);
+      return;
+    }
+  }
+  const disposition = response.headers?.get?.("content-disposition");
+  if (disposition) {
+    const parsed = parseContentDispositionFilename(disposition);
+    if (parsed) rememberUploadFileName(url, parsed);
+  }
+}
 
 const textCache = new Map<
   string,
@@ -80,6 +101,7 @@ async function fetchWithValidation(
       redirect: "error",
     });
     if (!response.ok) throw new Error(`File unavailable: ${response.status}`);
+    captureResponseFileName(ownUrl.toString(), response);
     return response;
   }
   url = await resolveUploadFileUrl(url);
@@ -96,6 +118,7 @@ async function fetchWithValidation(
   }
 
   if (response?.ok) {
+    captureResponseFileName(url, response);
     return response;
   }
 
@@ -104,6 +127,7 @@ async function fetchWithValidation(
     void response?.body?.cancel().catch(() => {});
     const retried = await fetch(fallbackUrl, init);
     if (retried.ok) {
+      captureResponseFileName(fallbackUrl, retried);
       return retried;
     }
     throw new Error(`Failed to fetch file: ${retried.status}`);

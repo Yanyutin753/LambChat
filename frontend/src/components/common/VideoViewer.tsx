@@ -108,7 +108,9 @@ export function VideoViewer({ src, isOpen, onClose, title }: VideoViewerProps) {
           </span>
         )}
         <ViewerTopBarButton
-          onClick={() => mediaSource.src && downloadUrl(mediaSource.src)}
+          onClick={() =>
+            mediaSource.src && downloadUrl(mediaSource.src, title || undefined)
+          }
           aria-label={t("imageViewer.download")}
           icon={<Download size={18} className="text-white/70" />}
         >

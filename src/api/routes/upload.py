@@ -928,14 +928,20 @@ async def get_file_proxy(
             (
                 filename_for_disposition,
                 content_type,
-            ) = await upload_preview.get_file_response_metadata(key, _file_record_storage)
+                local_headers,
+            ) = await upload_preview.build_file_download_headers(
+                key,
+                _file_record_storage,
+                user_id=getattr(current_user, "sub", None),
+                include_content_disposition=False,
+            )
 
             return FileResponse(
                 path=str(file_path),
                 media_type=content_type,
                 filename=filename_for_disposition,
                 content_disposition_type="inline",
-                headers={"Cache-Control": "private, no-store"},
+                headers=local_headers,
             )
         except AppError:
             raise
@@ -961,14 +967,9 @@ async def get_file_proxy(
         logger.warning(f"Failed to check file existence for {key}: {e}")
 
     if proxy:
-        filename_for_disposition, content_type = await upload_preview.get_file_response_metadata(
-            key, _file_record_storage
+        _, content_type, headers = await upload_preview.build_file_download_headers(
+            key, _file_record_storage, user_id=getattr(current_user, "sub", None)
         )
-        headers = {"Cache-Control": "private, no-store"}
-        if filename_for_disposition:
-            headers["Content-Disposition"] = upload_preview.inline_content_disposition(
-                filename_for_disposition
-            )
 
         return StreamingResponse(
             storage.download_stream(key),

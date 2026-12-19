@@ -15,9 +15,11 @@ import {
 import { ViewerTopBarButton } from "../../../common/ViewerTopBarButton";
 import { ImageWithSkeleton } from "../ImageWithSkeleton";
 import {
+  extractBaseFileName,
   getFileExtension,
   getFileTypeInfo,
   isExcalidrawFile,
+  isOpaqueStorageFileName,
 } from "../../../documents/utils";
 import { ExcalidrawCardPreview } from "../../../documents/previews/ExcalidrawCardPreview";
 import { mediaProxyFallbackSrc } from "../../../documents/documentFetchCache";
@@ -163,12 +165,17 @@ export function FileRevealItem({
           s3Key = r.key;
           s3Url = getFullUrl(r.url) || "";
           fileSize = r.size;
-          if (r._meta) {
-            filePath = r._meta.path;
-            description = r._meta.description || "";
+          const metaPath = r._meta?.path || "";
+          const metaIsUrl =
+            /^https?:\/\//i.test(metaPath) ||
+            metaPath.startsWith("/api/upload/file/");
+          const cleanResultName = r.name ? extractBaseFileName(r.name) : "";
+          if (metaPath && !(metaIsUrl && cleanResultName && !isOpaqueStorageFileName(cleanResultName))) {
+            filePath = metaPath;
           } else {
-            filePath = r.name;
+            filePath = cleanResultName || r.name || metaPath;
           }
+          description = r._meta?.description || "";
         } else if (r.type === "file_reveal" && "file" in r) {
           filePath = r.file.path;
           description = r.file.description || "";
@@ -189,15 +196,15 @@ export function FileRevealItem({
     return { filePath, description, s3Key, s3Url, fileSize, error };
   }, [result, args.path, args.description]);
 
-  const fileName = parsed.filePath.split("/").pop() || parsed.filePath;
-  const fileInfo = getFileTypeInfo(parsed.filePath);
+  const fileName = extractBaseFileName(parsed.filePath) || parsed.filePath;
+  const fileInfo = getFileTypeInfo(fileName);
   const FileIcon = fileInfo.icon;
   const color = fileInfo.color;
   const bg = fileInfo.bg;
   const isImage = fileInfo.category === "image";
   const isVideo = fileInfo.category === "video";
   const isAudio = fileInfo.category === "audio";
-  const isExcalidraw = isExcalidrawFile(getFileExtension(parsed.filePath));
+  const isExcalidraw = isExcalidrawFile(getFileExtension(fileName));
   const canPreview = isImage || isVideo || isAudio;
   const mediaSource = useUploadFileUrl(
     isVideo || isAudio ? parsed.s3Url : undefined,

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -18,6 +19,10 @@ import {
   extractGeneratedImageResults,
   fileNameFromUrl,
 } from "./items/toolImageResults";
+import {
+  KnownSessionFilesContext,
+  findKnownSessionFile,
+} from "./knownSessionFiles";
 
 export interface SessionImageGalleryItem {
   id: string;
@@ -361,24 +366,33 @@ export function SessionImageGalleryProvider({
     [],
   );
 
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const resolveKnownFile = useCallback(
+    (href: string) => findKnownSessionFile(messagesRef.current, href),
+    [],
+  );
+
   const value = useMemo(() => ({ openImage }), [openImage]);
 
   return (
-    <SessionImageGalleryContext.Provider value={value}>
-      {children}
-      {currentItem && (
-        <ImageViewer
-          src={currentItem.src}
-          alt={currentItem.alt || ""}
-          isOpen={!!currentItem}
-          onClose={() => setActiveImage(null)}
-          onPrevious={() => goTo(navigation.previous)}
-          onNext={() => goTo(navigation.next)}
-          hasPrevious={!!navigation.previous}
-          hasNext={!!navigation.next}
-          positionLabel={navigation.positionLabel}
-        />
-      )}
-    </SessionImageGalleryContext.Provider>
+    <KnownSessionFilesContext.Provider value={resolveKnownFile}>
+      <SessionImageGalleryContext.Provider value={value}>
+        {children}
+        {currentItem && (
+          <ImageViewer
+            src={currentItem.src}
+            alt={currentItem.alt || ""}
+            isOpen={!!currentItem}
+            onClose={() => setActiveImage(null)}
+            onPrevious={() => goTo(navigation.previous)}
+            onNext={() => goTo(navigation.next)}
+            hasPrevious={!!navigation.previous}
+            hasNext={!!navigation.next}
+            positionLabel={navigation.positionLabel}
+          />
+        )}
+      </SessionImageGalleryContext.Provider>
+    </KnownSessionFilesContext.Provider>
   );
 }

@@ -41,6 +41,7 @@ class SignedUrlItem(BaseModel):
 
     key: str
     url: str | None = None
+    filename: str | None = None
     error: str | None = None
 
 
@@ -64,6 +65,7 @@ async def get_signed_urls(
     Get presigned URLs for private S3 objects.
     """
     from src.api.routes import upload as upload_route
+    from src.api.routes import upload_preview
 
     for key in body.keys:
         validate_file_key(key)
@@ -108,6 +110,11 @@ async def get_signed_urls(
         public_keys = [key for key in public_keys if key in owned_keys]
     if not public_keys:
         return SignedUrlResponse(urls=private_urls, expires_in=0)
+    filenames: dict[str, str | None] = {}
+    for key in public_keys:
+        filenames[key] = await upload_preview.resolve_file_display_name(
+            key, upload_route._file_record_storage, user_id=current_user.sub
+        )
     if body.app_url:
         return SignedUrlResponse(
             urls=private_urls
@@ -117,6 +124,7 @@ async def get_signed_urls(
                     url=file_access_url(
                         f"{base_url}/api/upload/file/{key}", key, expires=body.expires
                     ),
+                    filename=filenames.get(key),
                 )
                 for key in public_keys
             ],
@@ -136,6 +144,7 @@ async def get_signed_urls(
                             url=file_access_url(
                                 f"{base_url}/api/upload/file/{key}", key, expires=body.expires
                             ),
+                            filename=filenames.get(key),
                         )
                     )
                 else:
@@ -149,7 +158,7 @@ async def get_signed_urls(
         for key in public_keys:
             try:
                 url = await storage.get_file_url(key)
-                urls.append(SignedUrlItem(key=key, url=url))
+                urls.append(SignedUrlItem(key=key, url=url, filename=filenames.get(key)))
             except Exception as e:
                 urls.append(SignedUrlItem(key=key, error=str(e)))
         return SignedUrlResponse(urls=urls, expires_in=0)
@@ -158,7 +167,7 @@ async def get_signed_urls(
     for key in public_keys:
         try:
             url = await storage.get_presigned_url(key, body.expires)
-            urls.append(SignedUrlItem(key=key, url=url))
+            urls.append(SignedUrlItem(key=key, url=url, filename=filenames.get(key)))
         except Exception as e:
             logger.warning("Failed to generate signed URL for %s: %s", key, e)
             urls.append(SignedUrlItem(key=key, error=str(e)))
@@ -185,6 +194,7 @@ async def get_single_signed_url(
     validate_file_key(key)
 
     from src.api.routes import upload as upload_route
+    from src.api.routes import upload_preview
 
     if "\\" in key or any(part in (".", "..", "") for part in key.split("/")):
         return SignedUrlItem(key=key, error="File not found")
@@ -193,8 +203,20 @@ async def get_single_signed_url(
         ("cua_screenshots/", "tool_binaries/")
     ) and await upload_route._file_record_storage.is_private_key(key):
         try:
-            await upload_route._file_record_storage.require_private_access(key, current_user.sub)
-            return SignedUrlItem(key=key, url=f"{base_url}/api/upload/file/{key}")
+            private_record = await upload_route._file_record_storage.require_private_access(
+                key, current_user.sub
+            )
+            display_name = await upload_preview.resolve_file_display_name(
+                key,
+                upload_route._file_record_storage,
+                user_id=current_user.sub,
+                record=private_record if isinstance(private_record, dict) else None,
+            )
+            return SignedUrlItem(
+                key=key,
+                url=f"{base_url}/api/upload/file/{key}",
+                filename=display_name,
+            )
         except AppError:
             return SignedUrlItem(key=key, error="File not found")
     record = await upload_route._file_record_storage.find_by_key(key, current_user.sub)
@@ -203,9 +225,17 @@ async def get_single_signed_url(
             await require_file_access(key, current_user.sub)
         except AppError:
             return SignedUrlItem(key=key, error="File not found")
+    display_name = await upload_preview.resolve_file_display_name(
+        key,
+        upload_route._file_record_storage,
+        user_id=current_user.sub,
+        record=record if isinstance(record, dict) else None,
+    )
     if app_url:
         return SignedUrlItem(
-            key=key, url=file_access_url(f"{base_url}/api/upload/file/{key}", key, expires=expires)
+            key=key,
+            url=file_access_url(f"{base_url}/api/upload/file/{key}", key, expires=expires),
+            filename=display_name,
         )
     storage = await upload_route.get_or_init_storage()
 
@@ -217,12 +247,13 @@ async def get_single_signed_url(
             return SignedUrlItem(
                 key=key,
                 url=file_access_url(f"{base_url}/api/upload/file/{key}", key, expires=expires),
+                filename=display_name,
             )
         if storage._config.public_bucket:
             url = await storage.get_file_url(key)
         else:
             url = await storage.get_presigned_url(key, expires)
-        return SignedUrlItem(key=key, url=url)
+        return SignedUrlItem(key=key, url=url, filename=display_name)
     except Exception as e:
         logger.warning("Failed to generate signed URL for %s: %s", key, e)
         return SignedUrlItem(key=key, error=str(e))
