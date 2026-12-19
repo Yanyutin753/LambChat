@@ -137,7 +137,7 @@ async def test_generated_upload_registers_owner_before_return(monkeypatch, folde
         assert await service.upload_file(BytesIO(b"abc"), folder, "a.png") is result
     finally:
         TraceContext.clear_request_context()
-    register.assert_awaited_once_with(result, "owner", "session")
+    register.assert_awaited_once_with(result, "owner", "session", filename="a.png")
 
 
 async def test_revoking_share_invalidates_its_file_token(access, monkeypatch):

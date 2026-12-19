@@ -3,6 +3,7 @@ import { ResourceCardMenu } from "../../common/ResourceCardMenu";
 import { MessageSquare, Star, Download, ExternalLink } from "lucide-react";
 import type { RevealedFileItem } from "../../../services/api";
 import { useUploadFileUrl } from "../../../hooks/useUploadFileUrl";
+import { downloadUrl } from "../../common/viewerDownload";
 
 interface FileContextMenuProps {
   menu: { x: number; y: number; file: RevealedFileItem } | null;
@@ -53,14 +54,8 @@ export function FileContextMenu({
             icon: Download,
             label: t("fileLibrary.context.download"),
             action: () => {
-              const a = document.createElement("a");
-              a.href = mediaSource.src!;
-              a.download = file.file_name || "download";
-              a.target = "_blank";
-              a.rel = "noopener noreferrer";
-              document.body.appendChild(a);
-              a.click();
-              document.body.removeChild(a);
+              if (!mediaSource.src) return;
+              void downloadUrl(mediaSource.src, file.file_name || undefined);
             },
           },
         ]

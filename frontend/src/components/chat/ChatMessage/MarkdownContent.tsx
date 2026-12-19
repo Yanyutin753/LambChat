@@ -29,6 +29,10 @@ import { getFileLinkInfo } from "../../documents/utils";
 import { setActiveRevealPreviewState } from "./items/activeRevealPreviewStore";
 import { createActiveRevealPreviewState } from "./items/revealPreviewState";
 import { shouldInterceptFilePreviewLink } from "./items/revealPreviewLinks";
+import {
+  buildFileLinkPreviewRequest,
+  useResolveKnownSessionFile,
+} from "./knownSessionFiles";
 import { useClipboardCopy } from "../../../hooks/useClipboardCopy";
 import { buildChatThumbUrl } from "../../../utils/chatThumbs";
 import { useSessionImageGallery } from "./sessionImageGallery";
@@ -490,10 +494,12 @@ const markdownComponents: Components = {
   li: ({ children, className }) => <li className={className}>{children}</li>,
   blockquote: ({ children }) => <blockquote>{children}</blockquote>,
   // Links with hover effects
-  a: ({ href, children }) => {
+  a: function MarkdownLink({ href, children }) {
+    const resolveKnownFile = useResolveKnownSessionFile();
     const linkChildren = renderLinkedImages(children);
     if (href) {
-      const fileLinkInfo = getFileLinkInfo(href, extractNodeText(children));
+      const displayName = extractNodeText(children);
+      const fileLinkInfo = getFileLinkInfo(href, displayName);
       const uploadUrl = getOwnUploadFileUrl(href);
       if (
         uploadUrl ||
@@ -506,18 +512,14 @@ const markdownComponents: Components = {
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              const fullUrl = getFullUrl(href) || href;
+              const knownFile = resolveKnownFile?.(href) ?? null;
               setActiveRevealPreviewState(
                 createActiveRevealPreviewState(
-                  {
-                    kind: "file",
-                    previewKey: fullUrl,
-                    filePath:
-                      fileLinkInfo.fileName ||
-                      uploadUrl?.pathname.split("/").pop() ||
-                      "file",
-                    signedUrl: fullUrl,
-                  },
+                  buildFileLinkPreviewRequest({
+                    href,
+                    displayName,
+                    knownFile,
+                  }),
                   "manual",
                 ),
               );

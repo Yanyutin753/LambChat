@@ -227,13 +227,27 @@ class FileRecordStorage:
             return bool(record and record.get("private_session_id"))
         return False
 
-    async def register_generated(self, result, user_id: str, session_id: str | None) -> None:
+    async def register_generated(
+        self,
+        result,
+        user_id: str,
+        session_id: str | None,
+        *,
+        filename: str | None = None,
+    ) -> None:
         """Persist generated-object ownership before exposing its URL."""
         await self.ensure_indexes_if_needed()
         now = utc_now()
         mime = result.content_type or "application/octet-stream"
         category = mime.split("/", 1)[0]
-        await self.collection.update_one(
+        key_basename = result.key.rsplit("/", 1)[-1]
+        clean_name = None
+        if isinstance(filename, str):
+            candidate = filename.strip().replace("\\", "/").rsplit("/", 1)[-1].strip()
+            if candidate:
+                clean_name = candidate
+        stored_name = clean_name or key_basename
+        update_result = await self.collection.update_one(
             {"key": result.key},
             {
                 "$setOnInsert": {
@@ -242,7 +256,7 @@ class FileRecordStorage:
                     "hash": "generated:" + result.key,
                     "uploaded_by": user_id,
                     "generated_session_id": session_id,
-                    "name": result.key.rsplit("/", 1)[-1],
+                    "name": stored_name,
                     "mime_type": mime,
                     "size": result.size,
                     "category": category if category in ("image", "video", "audio") else "document",
@@ -253,6 +267,16 @@ class FileRecordStorage:
             },
             upsert=True,
         )
+        # Self-heal legacy generated records that previously persisted the hashed key basename.
+        if (
+            clean_name
+            and clean_name != key_basename
+            and getattr(update_result, "upserted_id", None) is None
+        ):
+            await self.collection.update_one(
+                {"key": result.key, "uploaded_by": user_id, "name": key_basename},
+                {"$set": {"name": clean_name, "updated_at": now}},
+            )
 
     async def require_private_access(
         self, key: str, user_id: str | None, session_id: str | None = None

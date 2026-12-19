@@ -2,6 +2,10 @@ import type { MessagePart, ToolPart } from "../../../types";
 import { getFullUrl } from "../../../services/api/config";
 import { getOwnUploadFileUrl } from "../../../services/api/uploadFileUrl";
 import {
+  extractBaseFileName,
+  isOpaqueStorageFileName,
+} from "../../documents/utils";
+import {
   parseProjectRevealSummary,
   type ParsedProjectRevealData,
   type RevealPreviewRequest,
@@ -127,10 +131,23 @@ function parseFileRevealPart(part: ToolPart): ParsedFileReveal | null {
       parsed._meta && typeof parsed._meta === "object"
         ? (parsed._meta as Record<string, unknown>)
         : null;
+    const metaPath = typeof meta?.path === "string" ? meta.path : "";
+    const metaIsUrl =
+      /^https?:\/\//i.test(metaPath) || metaPath.startsWith("/api/upload/file/");
+    const resultName =
+      typeof parsed.name === "string" ? extractBaseFileName(parsed.name) : "";
     const filePath =
-      (typeof meta?.path === "string" && meta.path) ||
+      (metaPath &&
+        !(
+          metaIsUrl &&
+          resultName &&
+          !isOpaqueStorageFileName(resultName)
+        ) &&
+        metaPath) ||
+      (resultName && !isOpaqueStorageFileName(resultName) && resultName) ||
       (typeof part.args.path === "string" && part.args.path) ||
-      (typeof parsed.name === "string" ? parsed.name : "");
+      (typeof parsed.name === "string" ? parsed.name : "") ||
+      metaPath;
     if (!filePath) return null;
 
     return {
@@ -196,7 +213,7 @@ function collectFromPart(part: MessagePart, artifacts: RevealArtifact[]): void {
     });
     if (!previewKey) return;
 
-    const name = file.filePath.split("/").pop() || file.filePath;
+    const name = extractBaseFileName(file.filePath) || file.filePath;
     artifacts.push({
       kind: "file",
       id: `file:${previewKey}`,

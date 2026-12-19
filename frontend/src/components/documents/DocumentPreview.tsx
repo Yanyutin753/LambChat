@@ -41,12 +41,17 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
     );
   }
 
+  const hasDisplayPath =
+    (state.path.includes("/") || state.path.includes("\\")) &&
+    !/^https?:\/\//i.test(state.path) &&
+    !state.path.startsWith("/api/upload/file/");
+
   return (
     <ToolResultPanel
       open={true}
-      title={state.path.split("/").pop() || state.path}
+      title={state.fileName}
       icon={<state.Icon size={14} />}
-      path={state.path}
+      path={hasDisplayPath ? state.path : state.fileName}
       fileType={state.t(state.fileInfo.label)}
       automatic={state.automatic}
       onClose={state.onClose}
@@ -63,9 +68,9 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
       onUserInteraction={state.onUserInteraction}
       onBack={state.effectiveOnBack}
       footer={
-        (state.footer || state.path.includes("/")) && (
+        (state.footer || hasDisplayPath) && (
           <div className="document-preview-footer">
-            {state.path.includes("/") && (
+            {hasDisplayPath && (
               <details className="document-preview-path">
                 <summary>{state.t("documents.path")}</summary>
                 <div>{state.path}</div>

@@ -207,9 +207,9 @@ test("image and video viewers share authorized URL download behavior", () => {
 
   expect(imageViewer).toMatch(/import \{ downloadUrl \}/);
   expect(videoViewer).toMatch(/import \{ downloadUrl \}/);
-  expect(imageViewer).toMatch(/downloadUrl\(privateImage.src\)/);
+  expect(imageViewer).toMatch(/downloadUrl\(privateImage\.src(?:,\s*[^)]+)?\)/);
   expect(videoViewer).toMatch(
-    /onClick=\{\(\) => mediaSource\.src && downloadUrl\(mediaSource\.src\)\}/,
+    /mediaSource\.src && downloadUrl\(mediaSource\.src(?:,\s*[^)]+)?\)/,
   );
   expect([imageViewer, videoViewer].join("\n")).not.toMatch(
     /document\.createElement\("a"\)|\.download = ""/,

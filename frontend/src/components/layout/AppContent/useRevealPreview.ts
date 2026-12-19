@@ -19,8 +19,12 @@ import {
   getLatestObservedCompletionAutoPreviewTarget,
   getLatestObservedCompletionRevealPreviewRequest,
 } from "../../chat/ChatMessage/autoPreviewEligibility";
-import { isFileLink } from "../../documents/utils";
-import { getFullUrl } from "../../../services/api/config";
+import { getFileLinkInfo } from "../../documents/utils";
+import { getOwnUploadFileUrl } from "../../../services/api/uploadFileUrl";
+import {
+  buildFileLinkPreviewRequest,
+  findKnownSessionFile,
+} from "../../chat/ChatMessage/knownSessionFiles";
 import { closeAllPersistentToolPanels } from "../../chat/ChatMessage/items/persistentToolPanelState";
 import { clearAttachmentPreviews } from "../../chat/attachmentPreviewStore";
 import { clearBlockPreviews } from "../../chat/ChatMessage/items/blockPreviewStore";
@@ -76,6 +80,8 @@ export function useRevealPreview(
   const activePreviewStateRef = useRef<ActiveRevealPreviewState | null>(
     getActiveRevealPreviewState(),
   );
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const isNearBottomRef = useRef(isNearBottom);
   const autoPreviewScrollStabilizerRef = useRef<ReturnType<
     typeof setTimeout
@@ -215,22 +221,27 @@ export function useRevealPreview(
       const href = (target as HTMLAnchorElement).getAttribute("href");
       if (!href) return;
 
-      const fileLinkInfo = isFileLink(href);
-      if (!fileLinkInfo.isFile) return;
-      if (!shouldInterceptFilePreviewLink(href)) return;
+      const displayName = target.textContent || "";
+      const fileLinkInfo = getFileLinkInfo(href, displayName);
+      const uploadUrl = getOwnUploadFileUrl(href);
+      if (
+        !uploadUrl &&
+        !(fileLinkInfo.isFile && shouldInterceptFilePreviewLink(href))
+      ) {
+        return;
+      }
 
       e.preventDefault();
       e.stopPropagation();
 
-      const fullUrl = getFullUrl(href) || href;
+      const knownFile = findKnownSessionFile(messagesRef.current, href);
       setActiveRevealPreviewState(
         createActiveRevealPreviewState(
-          {
-            kind: "file",
-            previewKey: fullUrl,
-            filePath: fileLinkInfo.fileName,
-            signedUrl: fullUrl,
-          },
+          buildFileLinkPreviewRequest({
+            href,
+            displayName,
+            knownFile,
+          }),
           "manual",
         ),
       );

@@ -19,6 +19,7 @@ import { ViewerToolbar } from "./ViewerToolbar";
 import { ViewerTopBar } from "./ViewerTopBar";
 import { ViewerTopBarButton } from "./ViewerTopBarButton";
 import { downloadUrl } from "./viewerDownload";
+import { getFileLinkInfo, isOpaqueStorageFileName } from "../documents/utils";
 import { SceneIllustration } from "./SceneIllustration";
 import { usePrivateImage } from "../../hooks/usePrivateImage";
 import { useBodyScrollLock } from "../../hooks/useBodyScrollLock";
@@ -326,7 +327,15 @@ export function ImageViewer({
         )}
 
         <ViewerTopBarButton
-          onClick={() => privateImage.src && downloadUrl(privateImage.src)}
+          onClick={() => {
+            if (!privateImage.src) return;
+            const altInfo = alt ? getFileLinkInfo("", alt) : null;
+            const preferredName =
+              altInfo?.isFile && !isOpaqueStorageFileName(altInfo.fileName)
+                ? altInfo.fileName
+                : undefined;
+            void downloadUrl(privateImage.src, preferredName);
+          }}
           disabled={hasImageError || !privateImage.src}
           aria-label={t("imageViewer.download")}
           icon={<Download size={18} className="text-white/70" />}

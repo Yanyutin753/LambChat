@@ -748,6 +748,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Requested-With", "Accept"],
+        expose_headers=["Content-Disposition", "X-Lambchat-Filename"],
     )
 
     # 自定义中间件 (顺序：后添加的先执行)

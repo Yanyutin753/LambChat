@@ -248,7 +248,10 @@ class S3StorageService:
                     from src.infra.upload.file_record import get_file_record_storage
 
                     await get_file_record_storage().register_generated(
-                        result, generated_context.user_id, generated_context.session_id
+                        result,
+                        generated_context.user_id,
+                        generated_context.session_id,
+                        filename=filename,
                     )
                 await self._prepare_media_cover(file, key, start_pos)
                 return result
@@ -267,7 +270,10 @@ class S3StorageService:
 
             assert generated_context.user_id is not None
             await get_file_record_storage().register_generated(
-                result, generated_context.user_id, generated_context.session_id
+                result,
+                generated_context.user_id,
+                generated_context.session_id,
+                filename=filename,
             )
         return result
 

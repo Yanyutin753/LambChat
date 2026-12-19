@@ -31,6 +31,11 @@ export {
   isExcalidrawFile,
   isFileLink,
   getFileLinkInfo,
+  safeDecodeURIComponent,
+  stripUploadedFileNamePrefix,
+  isOpaqueStorageFileName,
+  parseContentDispositionFilename,
+  extractBaseFileName,
 } from "./fileTypeChecks";
 export type { FileLinkInfo } from "./fileTypeChecks";
 

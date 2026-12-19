@@ -929,13 +929,24 @@ async def get_file_proxy(
                 filename_for_disposition,
                 content_type,
             ) = await upload_preview.get_file_response_metadata(key, _file_record_storage)
+            display_name = (
+                filename_for_disposition
+                or await upload_preview.resolve_file_display_name(
+                    key, _file_record_storage, user_id=getattr(current_user, "sub", None)
+                )
+            )
+            local_headers = {"Cache-Control": "private, no-store"}
+            if display_name:
+                local_headers["X-Lambchat-Filename"] = upload_preview.encode_filename_header(
+                    display_name
+                )
 
             return FileResponse(
                 path=str(file_path),
                 media_type=content_type,
                 filename=filename_for_disposition,
                 content_disposition_type="inline",
-                headers={"Cache-Control": "private, no-store"},
+                headers=local_headers,
             )
         except AppError:
             raise
@@ -964,11 +975,16 @@ async def get_file_proxy(
         filename_for_disposition, content_type = await upload_preview.get_file_response_metadata(
             key, _file_record_storage
         )
+        display_name = filename_for_disposition or await upload_preview.resolve_file_display_name(
+            key, _file_record_storage, user_id=getattr(current_user, "sub", None)
+        )
         headers = {"Cache-Control": "private, no-store"}
         if filename_for_disposition:
             headers["Content-Disposition"] = upload_preview.inline_content_disposition(
                 filename_for_disposition
             )
+        if display_name:
+            headers["X-Lambchat-Filename"] = upload_preview.encode_filename_header(display_name)
 
         return StreamingResponse(
             storage.download_stream(key),

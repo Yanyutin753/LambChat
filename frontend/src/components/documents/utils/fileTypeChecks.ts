@@ -488,8 +488,115 @@ export interface FileLinkInfo {
   fileName: string;
 }
 
+const OPAQUE_GENERATED_FILENAME_RE =
+  /^[0-9a-f]{64}-[0-9a-f]{12}(?:\.[^./\\]+)?$/i;
+const OPAQUE_SHORT_ID_FILENAME_RE =
+  /^(?:[0-9a-f]{16}|[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\.[^./\\]+)?$/i;
+const UPLOADED_FILENAME_PREFIX_RE = /^\d{8}_\d{6}_[0-9a-f]{8}_/;
+
+export function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function stripUploadedFileNamePrefix(name: string): string {
+  const cleaned = name.trim().split(/[\\/]/).pop()?.trim() || "";
+  const stripped = cleaned.replace(UPLOADED_FILENAME_PREFIX_RE, "");
+  return stripped || cleaned;
+}
+
+export function isOpaqueStorageFileName(fileName: string): boolean {
+  const base = fileName.trim().split(/[\\/]/).pop()?.trim() || "";
+  if (!base) return true;
+  return (
+    OPAQUE_GENERATED_FILENAME_RE.test(base) ||
+    OPAQUE_SHORT_ID_FILENAME_RE.test(base)
+  );
+}
+
+export function parseContentDispositionFilename(
+  disposition: string,
+): string | null {
+  if (!disposition) return null;
+  // RFC 5987: filename*= takes precedence over legacy filename=
+  const extendedMatch = disposition.match(
+    /filename\*\s*=\s*(?:[^';\s]*'[^';\s]*')([^;\r\n]+)/i,
+  );
+  if (extendedMatch?.[1]) {
+    const raw = extendedMatch[1].trim().replace(/^["']|["']$/g, "");
+    const decoded = safeDecodeURIComponent(raw).split(/[\\/]/).pop()?.trim();
+    if (decoded) return decoded;
+  }
+  const plainMatch = disposition.match(
+    /(?:^|;)\s*filename\s*=\s*(?:"([^"\r\n]+)"|([^;\r\n]+))/i,
+  );
+  const plainRaw = (plainMatch?.[1] || plainMatch?.[2] || "").trim();
+  if (plainRaw) {
+    const decoded = safeDecodeURIComponent(plainRaw).split(/[\\/]/).pop()?.trim();
+    if (decoded) return decoded;
+  }
+  return null;
+}
+
+export function extractBaseFileName(pathOrUrl: string): string {
+  const trimmed = pathOrUrl.trim();
+  if (!trimmed) return "";
+
+  const isUrlLike =
+    /^https?:\/\//i.test(trimmed) || trimmed.startsWith("/api/upload/file/");
+  if (isUrlLike) {
+    try {
+      const origin =
+        typeof window === "undefined"
+          ? "http://localhost"
+          : window.location.origin;
+      const url = new URL(trimmed, origin);
+      for (const key of ["filename", "fileName", "name", "file", "path"]) {
+        const value = url.searchParams.get(key);
+        if (!value) continue;
+        const cleaned = stripUploadedFileNamePrefix(
+          safeDecodeURIComponent(value),
+        );
+        if (cleaned) return cleaned;
+      }
+      const disposition = url.searchParams.get("response-content-disposition");
+      if (disposition) {
+        const parsed = parseContentDispositionFilename(disposition);
+        if (parsed) return stripUploadedFileNamePrefix(parsed);
+      }
+      const lastSegment = url.pathname.split("/").filter(Boolean).pop() || "";
+      if (lastSegment) {
+        return stripUploadedFileNamePrefix(safeDecodeURIComponent(lastSegment));
+      }
+    } catch {
+      const withoutQuery = trimmed.split(/[?#]/, 1)[0];
+      const lastSegment =
+        withoutQuery.split(/[\\/]/).filter(Boolean).pop() || "";
+      if (lastSegment) {
+        return stripUploadedFileNamePrefix(safeDecodeURIComponent(lastSegment));
+      }
+    }
+  }
+
+  const normalized = trimmed.replace(/[\\/]+$/, "");
+  const base = normalized.split(/[\\/]/).pop() || trimmed;
+  return stripUploadedFileNamePrefix(base);
+}
+
+function isUrlLikeDisplayName(value: string): boolean {
+  const trimmed = value.trim();
+  return (
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.startsWith("/api/upload/file/") ||
+    trimmed.includes("://")
+  );
+}
+
 function getFileLinkInfoFromName(candidate: string): FileLinkInfo {
-  const fileName = candidate.trim().split(/[\\/]/).pop() || "";
+  const fileName = stripUploadedFileNamePrefix(candidate);
   const dotIndex = fileName.lastIndexOf(".");
   if (dotIndex < 1) return { isFile: false, fileName: "" };
   const ext = fileName.slice(dotIndex + 1).toLowerCase();
@@ -501,18 +608,16 @@ function getFileLinkInfoFromName(candidate: string): FileLinkInfo {
 
 export function isFileLink(href: string): FileLinkInfo {
   try {
-    const url = new URL(href, window.location.origin);
-    const pathname = url.pathname;
-    const lastSegment = pathname.split("/").pop() || "";
-    const pathInfo = getFileLinkInfoFromName(decodeURIComponent(lastSegment));
-    if (pathInfo.isFile) {
-      return pathInfo;
-    }
+    const origin =
+      typeof window === "undefined"
+        ? "http://localhost"
+        : window.location.origin;
+    const url = new URL(href, origin);
 
     for (const key of ["filename", "fileName", "name", "file", "path"]) {
       const value = url.searchParams.get(key);
       if (!value) continue;
-      const queryInfo = getFileLinkInfoFromName(decodeURIComponent(value));
+      const queryInfo = getFileLinkInfoFromName(safeDecodeURIComponent(value));
       if (queryInfo.isFile) {
         return queryInfo;
       }
@@ -520,15 +625,21 @@ export function isFileLink(href: string): FileLinkInfo {
 
     const disposition = url.searchParams.get("response-content-disposition");
     if (disposition) {
-      const match = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
-      if (match?.[1]) {
-        const dispositionInfo = getFileLinkInfoFromName(
-          decodeURIComponent(match[1]),
-        );
+      const parsed = parseContentDispositionFilename(disposition);
+      if (parsed) {
+        const dispositionInfo = getFileLinkInfoFromName(parsed);
         if (dispositionInfo.isFile) {
           return dispositionInfo;
         }
       }
+    }
+
+    const lastSegment = url.pathname.split("/").pop() || "";
+    const pathInfo = getFileLinkInfoFromName(
+      safeDecodeURIComponent(lastSegment),
+    );
+    if (pathInfo.isFile) {
+      return pathInfo;
     }
   } catch {
     // invalid URL, ignore
@@ -541,8 +652,25 @@ export function getFileLinkInfo(
   displayName?: string,
 ): FileLinkInfo {
   const hrefInfo = isFileLink(href);
-  if (hrefInfo.isFile) return hrefInfo;
-  return displayName ? getFileLinkInfoFromName(displayName) : hrefInfo;
+  const labelInfo =
+    displayName && !isUrlLikeDisplayName(displayName)
+      ? getFileLinkInfoFromName(displayName)
+      : { isFile: false, fileName: "" };
+
+  if (hrefInfo.isFile) {
+    if (labelInfo.isFile && !isOpaqueStorageFileName(labelInfo.fileName)) {
+      if (
+        isOpaqueStorageFileName(hrefInfo.fileName) ||
+        getFileExtension(labelInfo.fileName) ===
+          getFileExtension(hrefInfo.fileName)
+      ) {
+        return labelInfo;
+      }
+    }
+    return hrefInfo;
+  }
+
+  return labelInfo.isFile ? labelInfo : hrefInfo;
 }
 
 // Check if file type is supported for preview
