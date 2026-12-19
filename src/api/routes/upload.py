@@ -928,18 +928,13 @@ async def get_file_proxy(
             (
                 filename_for_disposition,
                 content_type,
-            ) = await upload_preview.get_file_response_metadata(key, _file_record_storage)
-            display_name = (
-                filename_for_disposition
-                or await upload_preview.resolve_file_display_name(
-                    key, _file_record_storage, user_id=getattr(current_user, "sub", None)
-                )
+                local_headers,
+            ) = await upload_preview.build_file_download_headers(
+                key,
+                _file_record_storage,
+                user_id=getattr(current_user, "sub", None),
+                include_content_disposition=False,
             )
-            local_headers = {"Cache-Control": "private, no-store"}
-            if display_name:
-                local_headers["X-Lambchat-Filename"] = upload_preview.encode_filename_header(
-                    display_name
-                )
 
             return FileResponse(
                 path=str(file_path),
@@ -972,19 +967,9 @@ async def get_file_proxy(
         logger.warning(f"Failed to check file existence for {key}: {e}")
 
     if proxy:
-        filename_for_disposition, content_type = await upload_preview.get_file_response_metadata(
-            key, _file_record_storage
-        )
-        display_name = filename_for_disposition or await upload_preview.resolve_file_display_name(
+        _, content_type, headers = await upload_preview.build_file_download_headers(
             key, _file_record_storage, user_id=getattr(current_user, "sub", None)
         )
-        headers = {"Cache-Control": "private, no-store"}
-        if filename_for_disposition:
-            headers["Content-Disposition"] = upload_preview.inline_content_disposition(
-                filename_for_disposition
-            )
-        if display_name:
-            headers["X-Lambchat-Filename"] = upload_preview.encode_filename_header(display_name)
 
         return StreamingResponse(
             storage.download_stream(key),

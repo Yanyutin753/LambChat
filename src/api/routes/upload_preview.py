@@ -108,6 +108,26 @@ async def get_file_response_metadata(key: str, records: Any) -> tuple[str | None
     return filename_for_disposition, content_type
 
 
+async def build_file_download_headers(
+    key: str,
+    records: Any,
+    *,
+    user_id: str | None = None,
+    include_content_disposition: bool = True,
+) -> tuple[str | None, str, dict[str, str]]:
+    """Resolve disposition filename, content type, and safe response headers."""
+    filename_for_disposition, content_type = await get_file_response_metadata(key, records)
+    display_name = filename_for_disposition or await resolve_file_display_name(
+        key, records, user_id=user_id
+    )
+    headers = {"Cache-Control": "private, no-store"}
+    if include_content_disposition and filename_for_disposition:
+        headers["Content-Disposition"] = inline_content_disposition(filename_for_disposition)
+    if display_name:
+        headers["X-Lambchat-Filename"] = encode_filename_header(display_name)
+    return filename_for_disposition, content_type, headers
+
+
 def inline_content_disposition(filename: str) -> str:
     """Encode non-ASCII filenames using RFC 5987 instead of invalid latin-1 headers."""
     quoted = quote(filename)
