@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { NavigationHistoryProvider } from "../../../hooks/useNavigationHistory";
 import { useAuth } from "../../../hooks/useAuth";
 import { useDesktopAutoPair } from "../../../hooks/useDesktopAutoPair";
+import { useDesktopDaemonRecovery } from "../../../hooks/useDesktopDaemonRecovery";
 import type { UpdateState } from "../../../types";
 import type { DesktopOs } from "./titlebarPlatform";
 
@@ -29,6 +30,7 @@ export function DesktopTitlebarFrame({
 }) {
   const { user } = useAuth();
   useDesktopAutoPair(user?.id);
+  useDesktopDaemonRecovery(user?.id);
 
   useEffect(() => {
     document.documentElement.style.setProperty(
