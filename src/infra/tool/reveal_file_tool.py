@@ -311,18 +311,24 @@ async def reveal_file(
             },
         }
         # URL echo 归一：本站代理 URL 反查原始行，索引并入原行（不裂第二行）；
-        # 并入时保留原行的真实元数据（尺寸/URL/mime），不得用 echo 的零值覆盖
-        index_file_name = filename
+        # 并入时保留原行的真实元数据（名称/尺寸/URL/mime），不得用 echo 的哈希名或零值覆盖
+        from src.api.routes.upload_preview import (
+            is_opaque_storage_filename,
+            strip_uploaded_filename_prefix,
+        )
+
+        index_file_name = strip_uploaded_filename_prefix(filename)
         index_file_key: str = file_path
         index_original_path = file_path
         index_file_size: int | None = None
         index_url = file_path
         index_mime_type = mime_type
-        origin_row = await _reverse_map_self_upload_row(_reveal_user_id(runtime), file_path)
+        reveal_user_id = _reveal_user_id(runtime)
+        origin_row = await _reverse_map_self_upload_row(reveal_user_id, file_path)
         if isinstance(origin_row, dict):
             row_name = origin_row.get("file_name")
             if isinstance(row_name, str) and row_name:
-                index_file_name = row_name
+                index_file_name = strip_uploaded_filename_prefix(row_name)
             row_key = origin_row.get("file_key")
             if isinstance(row_key, str) and row_key and not _is_remote_url(row_key):
                 index_file_key = row_key
@@ -343,10 +349,44 @@ async def reveal_file(
             row_mime = origin_row.get("mime_type")
             if isinstance(row_mime, str) and row_mime:
                 index_mime_type = row_mime
+        elif (
+            self_upload_key is not None
+            and reveal_user_id is not None
+            and not self_upload_key.startswith(("cua_screenshots/", "tool_binaries/"))
+        ):
+            try:
+                from src.infra.upload.file_record import get_file_record_storage
+
+                rec = await get_file_record_storage().find_by_key(self_upload_key, reveal_user_id)
+                if (
+                    isinstance(rec, dict)
+                    and rec.get("uploaded_by") == reveal_user_id
+                    and not rec.get("deleting_at")
+                    and not rec.get("private_session_id")
+                ):
+                    rec_name = rec.get("name")
+                    if isinstance(rec_name, str) and rec_name.strip():
+                        clean_rec_name = strip_uploaded_filename_prefix(rec_name)
+                        if clean_rec_name and not is_opaque_storage_filename(
+                            clean_rec_name, self_upload_key
+                        ):
+                            index_file_name = clean_rec_name
+                    rec_size = rec.get("size")
+                    if (
+                        isinstance(rec_size, int)
+                        and not isinstance(rec_size, bool)
+                        and rec_size > 0
+                    ):
+                        index_file_size = rec_size
+                    rec_mime = rec.get("mime_type")
+                    if isinstance(rec_mime, str) and rec_mime:
+                        index_mime_type = rec_mime
+            except Exception as e:
+                logger.debug("[reveal_file] File record metadata lookup failed: %s", e)
         if self_upload_key and self_upload_key.startswith("cua_screenshots/"):
             from src.infra.upload.file_record import get_file_record_storage
 
-            owner = _reveal_user_id(runtime)
+            owner = reveal_user_id
             session = get_session_id_from_runtime(runtime)
             # Do not use an unscoped storage HEAD to disclose private metadata.
             index_file_size = None
@@ -380,7 +420,12 @@ async def reveal_file(
                     index_file_size = file_size
             except Exception as e:
                 logger.debug("[reveal_file] Could not read upload size: %s", e)
+        remote_result["name"] = index_file_name
+        remote_result["mime_type"] = index_mime_type
+        remote_result["type"] = get_file_category(index_mime_type)
         remote_result["size"] = index_file_size
+        if index_original_path != file_path:
+            remote_result["_meta"]["path"] = index_original_path
         await _index_revealed_file(
             runtime=runtime,
             file_name=index_file_name,

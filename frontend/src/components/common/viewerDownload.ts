@@ -3,6 +3,7 @@ import toast from "react-hot-toast";
 import { isShellAvailable } from "../../services/tauri/sandboxShell";
 import { saveDesktopFile } from "../../services/tauri/saveFile";
 import {
+  getCachedUploadFileName,
   getOwnUploadFileUrl,
   resolveUploadFileUrl,
 } from "../../services/api/uploadFileUrl";
@@ -11,6 +12,12 @@ import {
   isNativeAppRuntime,
 } from "../../services/api/config";
 import { fetchUploadFile } from "../documents/documentFetchCache";
+import {
+  extractBaseFileName,
+  isOpaqueStorageFileName,
+  parseContentDispositionFilename,
+  safeDecodeURIComponent,
+} from "../documents/utils/fileTypeChecks";
 import { bytesToBase64 } from "../../utils/bytesToBase64";
 
 async function saveMobileFile(blob: Blob, fileName: string): Promise<void> {
@@ -40,15 +47,32 @@ async function saveMobileFile(blob: Blob, fileName: string): Promise<void> {
 }
 
 function fileNameFromUrl(url: string): string {
-  try {
-    return (
-      decodeURIComponent(
-        new URL(url, window.location.href).pathname.split("/").pop() || "",
-      ) || "download"
-    );
-  } catch {
-    return "download";
+  return extractBaseFileName(url) || "download";
+}
+
+function resolveDownloadName(
+  provided?: string,
+  url?: string,
+  response?: Response,
+): string {
+  const cleanProvided = provided?.trim();
+  if (cleanProvided && !isOpaqueStorageFileName(cleanProvided)) {
+    return cleanProvided;
   }
+  const customHeader = response?.headers?.get?.("x-lambchat-filename");
+  if (customHeader) {
+    const decoded = safeDecodeURIComponent(customHeader).trim();
+    if (decoded && !isOpaqueStorageFileName(decoded)) return decoded;
+  }
+  const disposition = response?.headers?.get?.("content-disposition");
+  if (disposition) {
+    const parsed = parseContentDispositionFilename(disposition);
+    if (parsed && !isOpaqueStorageFileName(parsed)) return parsed;
+  }
+  const cached = getCachedUploadFileName(url);
+  if (cached && !isOpaqueStorageFileName(cached)) return cached;
+  if (cleanProvided) return cleanProvided;
+  return url ? fileNameFromUrl(url) : "download";
 }
 
 function triggerBrowserDownload(url: string, fileName?: string): void {
@@ -71,7 +95,7 @@ function downloadViaPrefetch(url: string, fileName?: string): Promise<void> {
     buildUploadProxyUrl(url, undefined, { force: true }) || url,
   )
     .then(async (response) => {
-      const name = fileName || fileNameFromUrl(response.url || url);
+      const name = resolveDownloadName(fileName, response.url || url, response);
       await downloadBlob(await response.blob(), name);
     })
     .catch(() => {
@@ -95,7 +119,7 @@ export function downloadUrl(url: string, fileName?: string): Promise<void> {
       .then((signed) => {
         const target =
           buildUploadProxyUrl(signed, undefined, { force: true }) || signed;
-        triggerBrowserDownload(target, fileName || fileNameFromUrl(signed));
+        triggerBrowserDownload(target, resolveDownloadName(fileName, signed));
       })
       .catch(() => {
         toast.error(i18n.t("chat.message.downloadFailed"));

@@ -15,6 +15,7 @@ import contextlib
 import json
 import logging
 import random
+import time
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -34,6 +35,24 @@ BACKOFF_JITTER = 0.2  # ±20%
 # TransportError 进入退避重连，而不是永远挂在 read 上。
 _CHANNEL_READ_TIMEOUT_S = 45.0
 _CHANNEL_CONNECT_TIMEOUT_S = 10.0
+
+# SSE 通道 asyncio 级探活与休眠唤醒检测：
+# - 服务端每 15s 推 `: heartbeat`，仅依赖 httpx/httpcore 底层 socket 超时在
+#   系统休眠（macOS/Linux monotonic 暂停）或代理持续滴空行时无法及时判定断链；
+# - 周期性检查单调时钟空闲时长 + 墙钟前跳，唤醒后立即重建通道，不白等 45s+。
+_STREAM_WATCHDOG_POLL_S = 5.0
+_SLEEP_JUMP_THRESHOLD_S = 15.0
+_SLEEP_WALL_IDLE_THRESHOLD_S = 30.0
+_CLOSE_TIMEOUT_S = 5.0
+
+
+def _wall_time() -> float:
+    return time.time()
+
+
+def _monotonic_time() -> float:
+    return time.monotonic()
+
 
 # hello 阶段独立超时（秒）：健康服务端建连即发 hello（毫秒级），迟迟不到
 # 说明帧被断联通道吞掉（滚动发布切换/代理僵死）。不等 45s 读超时，快速
@@ -231,7 +250,9 @@ class ChannelClient:
             if hello is None:
                 raise TransportError("SSE 通道在 hello 帧前关闭")
         except BaseException:
-            await cm.__aexit__(None, None, None)
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(_CLOSE_TIMEOUT_S):
+                    await cm.__aexit__(None, None, None)
             raise
         return hello, _LiveCallStream(self._iter_tool_calls(lines, parser), cm)
 
@@ -240,20 +261,72 @@ class ChannelClient:
         lines: AsyncIterator[str],
         parser: _FrameParser,
     ) -> AsyncIterator[ToolCall]:
-        async for line in lines:
-            frame = parser.feed(line)
-            if frame is None or frame.event != "tool_call":
-                continue
-            data = _parse_json_object(frame.data)
-            if data is not None:
-                # A registered device must never accept an unscoped legacy command.
-                if self._machine_id and data.get("machine_id") != self._machine_id:
+        async def _next_line() -> str:
+            return await anext(lines)
+
+        last_activity_mono = _monotonic_time()
+        last_activity_wall = _wall_time()
+        last_tick_mono = last_activity_mono
+        last_tick_wall = last_activity_wall
+        read_task: asyncio.Task[str] | None = None
+        try:
+            while True:
+                if _monotonic_time() - last_activity_mono >= _CHANNEL_READ_TIMEOUT_S:
+                    raise TransportError(
+                        f"channel: {_CHANNEL_READ_TIMEOUT_S:.0f}s 内未收到心跳或事件（连接疑似僵死）"
+                    )
+                read_task = asyncio.create_task(_next_line())
+                while not read_task.done():
+                    remaining = _CHANNEL_READ_TIMEOUT_S - (_monotonic_time() - last_activity_mono)
+                    poll = min(_STREAM_WATCHDOG_POLL_S, max(remaining, 0.001))
+                    await asyncio.wait({read_task}, timeout=poll)
+                    if read_task.done():
+                        break
+                    mono_now = _monotonic_time()
+                    wall_now = _wall_time()
+                    mono_idle = mono_now - last_activity_mono
+                    wall_jump = (wall_now - last_tick_wall) - (mono_now - last_tick_mono)
+                    last_tick_mono = mono_now
+                    last_tick_wall = wall_now
+                    if mono_idle >= _CHANNEL_READ_TIMEOUT_S:
+                        raise TransportError(
+                            f"channel: {_CHANNEL_READ_TIMEOUT_S:.0f}s 内未收到心跳或事件（连接疑似僵死）"
+                        )
+                    if (
+                        wall_jump >= _SLEEP_JUMP_THRESHOLD_S
+                        and (wall_now - last_activity_wall) >= _SLEEP_WALL_IDLE_THRESHOLD_S
+                    ):
+                        raise TransportError("channel: 检测到系统休眠唤醒，重建 SSE 通道")
+                try:
+                    line = read_task.result()
+                except StopAsyncIteration:
+                    read_task = None
+                    break
+                read_task = None
+                frame = parser.feed(line)
+                if line.startswith(":") or frame is not None:
+                    last_activity_mono = _monotonic_time()
+                    last_activity_wall = _wall_time()
+                    last_tick_mono = last_activity_mono
+                    last_tick_wall = last_activity_wall
+                if frame is None or frame.event != "tool_call":
                     continue
-                if not self._machine_id and data.get("machine_id", "legacy") != "legacy":
-                    continue
-            call = _parse_tool_call(frame.data)
-            if call is not None:
-                yield call
+                data = _parse_json_object(frame.data)
+                if data is not None:
+                    # A registered device must never accept an unscoped legacy command.
+                    if self._machine_id and data.get("machine_id") != self._machine_id:
+                        continue
+                    if not self._machine_id and data.get("machine_id", "legacy") != "legacy":
+                        continue
+                call = _parse_tool_call(frame.data)
+                if call is not None:
+                    yield call
+        finally:
+            if read_task is not None and not read_task.done():
+                read_task.cancel()
+                with contextlib.suppress(BaseException):
+                    async with asyncio.timeout(_CLOSE_TIMEOUT_S):
+                        await read_task
 
     async def control_active(self, session_id: str, run_id: str) -> bool:
         response = await self._client.get(
@@ -410,6 +483,14 @@ async def _version_gate_message(response: httpx.Response) -> str | None:
     return "daemon version unsupported"
 
 
+def _is_proxy_auth_interception(response: httpx.Response) -> bool:
+    """识别 WAF/CDN/强制门户返回的 HTML 或质询 401/403，避免误判 PAT 失效而退出 daemon。"""
+    if response.headers.get("cf-mitigated"):
+        return True
+    content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    return content_type == "text/html"
+
+
 async def _raise_for_status(response: httpx.Response, context: str) -> None:
     if response.is_success:
         return
@@ -428,6 +509,10 @@ async def _raise_for_status(response: httpx.Response, context: str) -> None:
         if message is not None:
             raise UpdateRequiredError(f"{context}: {message}")
     if response.status_code in AUTH_STATUSES:
+        if _is_proxy_auth_interception(response):
+            raise TransportError(
+                f"{context}: HTTP {response.status_code}（疑似代理/WAF 拦截，将退避重连）"
+            )
         raise TransportAuthError(
             f"{context}: HTTP {response.status_code}（PAT 失效或无权限，请重新 login）"
         )
@@ -488,9 +573,13 @@ class _LiveCallStream:
         aclose = getattr(self._inner, "aclose", None)
         try:
             if callable(aclose):
-                await aclose()
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(_CLOSE_TIMEOUT_S):
+                        await aclose()
         finally:
-            await self._cm.__aexit__(None, None, None)
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(_CLOSE_TIMEOUT_S):
+                    await self._cm.__aexit__(None, None, None)
 
 
 class _StreamStatusGuard:

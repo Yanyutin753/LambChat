@@ -946,3 +946,179 @@ async def test_connect_marks_live_call_stream_for_eof_cancellation():
         await calls.aclose()
     finally:
         await client.close()
+
+
+class _ScriptedChunkStream(httpx.AsyncByteStream):
+    """Stream yielding pre-defined (delay_s, chunk) steps, optionally hanging at the end."""
+
+    def __init__(self, steps: list[tuple[float, bytes]], *, hang_after: bool = False) -> None:
+        self._steps = steps
+        self._hang_after = hang_after
+        self._release = asyncio.Event()
+
+    async def __aiter__(self):
+        for delay, chunk in self._steps:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            yield chunk
+        if self._hang_after:
+            await self._release.wait()
+
+
+class _ScriptedStreamTransport(httpx.AsyncBaseTransport):
+    def __init__(self, steps: list[tuple[float, bytes]], *, hang_after: bool = False) -> None:
+        self._steps = steps
+        self._hang_after = hang_after
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            stream=_ScriptedChunkStream(self._steps, hang_after=self._hang_after),
+        )
+
+
+async def test_live_stream_times_out_when_heartbeat_stops_without_httpx_read_timeout(monkeypatch):
+    import lambchat_sandbox.transport as transport_module
+
+    monkeypatch.setattr(transport_module, "_CHANNEL_READ_TIMEOUT_S", 0.08)
+    monkeypatch.setattr(transport_module, "_STREAM_WATCHDOG_POLL_S", 0.02)
+
+    client = _channel_client(
+        _ScriptedStreamTransport(
+            [(0.0, _frame("hello", '{"sandbox_id": "sbx-1"}').encode("utf-8"))],
+            hang_after=True,
+        )
+    )
+    try:
+        _hello, calls = await client.connect()
+        with pytest.raises(TransportError) as excinfo:
+            await asyncio.wait_for(anext(calls), timeout=1.0)
+        assert not isinstance(excinfo.value, TransportAuthError)
+    finally:
+        await client.close()
+
+
+async def test_live_stream_ignores_blank_lines_and_times_out_without_heartbeat(monkeypatch):
+    import lambchat_sandbox.transport as transport_module
+
+    monkeypatch.setattr(transport_module, "_CHANNEL_READ_TIMEOUT_S", 0.08)
+    monkeypatch.setattr(transport_module, "_STREAM_WATCHDOG_POLL_S", 0.02)
+
+    steps = [(0.0, _frame("hello", '{"sandbox_id": "sbx-1"}').encode("utf-8"))]
+    steps.extend((0.02, b"\n") for _ in range(12))
+    client = _channel_client(_ScriptedStreamTransport(steps, hang_after=True))
+    try:
+        _hello, calls = await client.connect()
+        with pytest.raises(TransportError) as excinfo:
+            await asyncio.wait_for(anext(calls), timeout=1.0)
+        assert not isinstance(excinfo.value, TransportAuthError)
+    finally:
+        await client.close()
+
+
+async def test_live_stream_heartbeat_resets_liveness_deadline(monkeypatch):
+    import lambchat_sandbox.transport as transport_module
+
+    monkeypatch.setattr(transport_module, "_CHANNEL_READ_TIMEOUT_S", 0.12)
+    monkeypatch.setattr(transport_module, "_STREAM_WATCHDOG_POLL_S", 0.02)
+
+    steps = [
+        (0.0, _frame("hello", '{"sandbox_id": "sbx-1"}').encode("utf-8")),
+        (0.05, HEARTBEAT.encode("utf-8")),
+        (0.05, HEARTBEAT.encode("utf-8")),
+        (0.05, HEARTBEAT.encode("utf-8")),
+        (
+            0.05,
+            _frame("tool_call", '{"call_id": "c-live", "op": "exec", "payload": {}}').encode(
+                "utf-8"
+            ),
+        ),
+    ]
+    client = _channel_client(_ScriptedStreamTransport(steps))
+    try:
+        _hello, calls = await client.connect()
+        received = [call.call_id async for call in calls]
+        assert received == ["c-live"]
+    finally:
+        await client.close()
+
+
+async def test_live_stream_detects_system_sleep_wake_wall_clock_jump(monkeypatch):
+    import time as time_mod
+
+    import lambchat_sandbox.transport as transport_module
+
+    monkeypatch.setattr(transport_module, "_CHANNEL_READ_TIMEOUT_S", 45.0)
+    monkeypatch.setattr(transport_module, "_STREAM_WATCHDOG_POLL_S", 0.02)
+    monkeypatch.setattr(transport_module, "_SLEEP_JUMP_THRESHOLD_S", 15.0)
+    monkeypatch.setattr(transport_module, "_SLEEP_WALL_IDLE_THRESHOLD_S", 30.0)
+
+    wall_offset = {"delta": 0.0}
+    real_time = time_mod.time
+    calls_seen = {"n": 0}
+
+    def fake_wall_time() -> float:
+        calls_seen["n"] += 1
+        # Simulate laptop sleep after initial activity timestamp is recorded.
+        if calls_seen["n"] >= 2:
+            wall_offset["delta"] = 60.0
+        return real_time() + wall_offset["delta"]
+
+    monkeypatch.setattr(transport_module, "_wall_time", fake_wall_time)
+
+    client = _channel_client(
+        _ScriptedStreamTransport(
+            [(0.0, _frame("hello", '{"sandbox_id": "sbx-1"}').encode("utf-8"))],
+            hang_after=True,
+        )
+    )
+    try:
+        _hello, calls = await client.connect()
+        with pytest.raises(TransportError) as excinfo:
+            await asyncio.wait_for(anext(calls), timeout=1.0)
+        assert not isinstance(excinfo.value, TransportAuthError)
+    finally:
+        await client.close()
+
+
+async def test_live_stream_aclose_is_bounded_when_underlying_close_hangs(monkeypatch):
+    import lambchat_sandbox.transport as transport_module
+
+    monkeypatch.setattr(transport_module, "_CLOSE_TIMEOUT_S", 0.05)
+
+    class HungCM:
+        async def __aexit__(self, *exc_info):
+            await asyncio.Event().wait()
+
+    async def empty():
+        if False:
+            yield  # pragma: no cover
+
+    stream = transport_module._LiveCallStream(empty(), HungCM())
+    await asyncio.wait_for(stream.aclose(), timeout=0.5)
+
+
+@pytest.mark.parametrize(
+    "status,headers,body",
+    [
+        (401, {"content-type": "text/html; charset=utf-8"}, b"<html>Captive Portal</html>"),
+        (403, {"content-type": "text/html; charset=utf-8"}, b"<html>403 Forbidden</html>"),
+        (
+            403,
+            {"content-type": "application/json", "cf-mitigated": "challenge"},
+            b'{"error":"challenge"}',
+        ),
+    ],
+)
+async def test_proxy_html_or_waf_401_403_raises_transient_transport_error(status, headers, body):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, headers=headers, content=body)
+
+    client = _channel_client(httpx.MockTransport(handler))
+    try:
+        with pytest.raises(TransportError) as excinfo:
+            await client.connect()
+        assert not isinstance(excinfo.value, TransportAuthError)
+    finally:
+        await client.close()
