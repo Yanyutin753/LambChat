@@ -1,6 +1,6 @@
 [package]
 name = "lambchat"
-version = "2.15.17"
+version = "2.15.18"
 description = "LambChat desktop app"
 authors = ["LambChat"]
 license = ""
