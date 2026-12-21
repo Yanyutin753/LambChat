@@ -69,8 +69,10 @@ def _communicate_tail(
         if cancel_event is not None and cancel_event.is_set():
             raise _CommandCancelledError()
         if time.monotonic() >= deadline:
+            phase = "process_running" if proc.poll() is None else "waiting_for_pipe_eof"
+            detail = f"\n[daemon timeout: {phase}, budget={timeout:g}s]".encode()
             raise subprocess.TimeoutExpired(
-                proc.args, timeout, output=bytes(buffers[0]), stderr=bytes(buffers[1])
+                proc.args, timeout, output=bytes(buffers[0]), stderr=bytes(buffers[1]) + detail
             )
         progressed = False
         for index, fd in list(active.items()):
@@ -330,6 +332,8 @@ class Executor:
             return None
         env = dict(os.environ)
         env.setdefault("PYTHONIOENCODING", "utf-8")
+        # Preserve Python progress output even when the job is killed at its deadline.
+        env.setdefault("PYTHONUNBUFFERED", "1")
         if env_extra:
             env.update(env_extra)
         if self._extra_path is not None:
@@ -366,6 +370,9 @@ class Executor:
         # 共享目录（LAMBCHAT_SHARED 指向处）随首次执行一并建好——跨会话持久，
         # 之后任意会话的重定向 `$LAMBCHAT_SHARED/…` 不会再因目录缺失而失败。
         (self._data_root / ".shared").mkdir(parents=True, exist_ok=True)
+        # Never inherit daemon stdin on any exec path. After an SSE disconnect the
+        # desktop control reader holds a pending read on that pipe. On Windows
+        # even python -c "print(2)" can then block during stdio initialization.
         if plat.is_windows():
             return self._execute_windows(
                 command, workspace, timeout, env_extra, detach=detach, cancel_event=cancel_event
@@ -374,6 +381,7 @@ class Executor:
             command,
             shell=True,
             cwd=workspace,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,  # 子进程自成会话：pgid == pid，超时可整组击杀
@@ -437,6 +445,7 @@ class Executor:
             command,
             shell=True,
             cwd=workspace,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=self._spawn_env(workspace, env_extra),
@@ -465,13 +474,13 @@ class Executor:
                 "exit_code": None,
                 "error": "cancelled",
             }
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             proc.kill()
             _reap(proc)
             return {
                 "status": "error",
-                "stdout": "",
-                "stderr": "",
+                "stdout": _tail(_partial(exc.stdout)),
+                "stderr": _tail(_partial(exc.stderr)),
                 "exit_code": None,
                 "error": "timeout",
             }
@@ -514,6 +523,7 @@ class Executor:
                 command,
                 shell=True,
                 cwd=workspace,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=self._spawn_env(workspace, env_extra),

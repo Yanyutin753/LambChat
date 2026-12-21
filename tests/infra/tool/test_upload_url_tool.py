@@ -1465,3 +1465,71 @@ async def test_upload_url_to_sandbox_passes_bounded_timeout_to_aexecute() -> Non
     assert result["success"] is True
     assert len(timeouts) == 1
     assert timeouts[0] is not None and timeouts[0] <= 35
+
+
+@pytest.mark.parametrize("size", [2177437, 2528179])
+async def test_local_generated_image_uses_authenticated_daemon_stream(monkeypatch, size):
+    from unittest.mock import AsyncMock
+
+    from src.infra.backend import _local_transfer
+    from src.infra.backend.local import WorkspaceAliasBackend
+    from src.infra.storage.s3 import service
+
+    backend = WorkspaceAliasBackend(user_id="user-1", session_id="session", machine_id="pc")
+    stream = AsyncMock()
+    monkeypatch.setattr(_local_transfer, "dispatch_local_stream_upload", stream)
+    monkeypatch.setattr(backend, "aexecute", AsyncMock(side_effect=AssertionError))
+    key = "generated-images/user-1/session/art.png"
+
+    async def download(requested):
+        assert requested == key
+        yield b"a" * 1048576
+        yield b"b" * (size - 1048576)
+
+    storage = SimpleNamespace(download_stream=download)
+    monkeypatch.setattr(service, "get_or_init_storage", AsyncMock(return_value=storage))
+    authorize = AsyncMock()
+    monkeypatch.setattr(upload_url_tool, "require_file_access", authorize)
+    result = json.loads(
+        await upload_url_tool.upload_url_to_sandbox.coroutine(
+            url="/api/upload/file/" + key,
+            file_path="/workspace/.shared/art.png",
+            runtime=_Runtime(CompositeBackend(default=backend, routes={})),
+        )
+    )
+    assert result["success"], result
+    authorize.assert_awaited_once_with(key, "user-1", session_id="session")
+    backend.aexecute.assert_not_awaited()
+    stream.assert_awaited_once()
+    user, payload, data = stream.await_args.args
+    assert user == "user-1" and stream.await_args.kwargs["machine_id"] == "pc"
+    assert payload["cwd"] == "/workspace/.shared" and payload["path"] == "art.png"
+    assert data == b"a" * 1048576 + b"b" * (size - 1048576)
+
+
+async def test_local_unowned_generated_image_never_reaches_storage_or_daemon(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from src.infra.backend.local import WorkspaceAliasBackend
+    from src.infra.storage.s3 import service
+
+    backend = WorkspaceAliasBackend(user_id="user-1", session_id="session")
+    storage = AsyncMock()
+    monkeypatch.setattr(service, "get_or_init_storage", storage)
+    monkeypatch.setattr(
+        "src.infra.upload.file_record.FileRecordStorage.find_by_key", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        "src.infra.upload.access._owns_generated_file", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(backend, "aupload_files", AsyncMock())
+    result = json.loads(
+        await upload_url_tool.upload_url_to_sandbox.coroutine(
+            url="/api/upload/file/generated-images/another-user/session/art.png",
+            file_path="/workspace/.shared/art.png",
+            runtime=_Runtime(backend),
+        )
+    )
+    assert result == {"success": False, "error": "File unavailable"}
+    storage.assert_not_awaited()
+    backend.aupload_files.assert_not_awaited()
