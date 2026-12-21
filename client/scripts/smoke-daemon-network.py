@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 connected = threading.Event()
 release = threading.Event()
+lost_receipt_id = None
 calls = queue.Queue()
 results = queue.Queue()
 WORKSPACE_ID = "local-" + "a" * 32
@@ -44,7 +45,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if self.path.startswith("/api/sandbox/results/") and body.get("stage") == "done":
-            results.put((urlsplit(self.path).path.rsplit("/", 1)[-1], body))
+            call_id = urlsplit(self.path).path.rsplit("/", 1)[-1]
+            drop = call_id == lost_receipt_id and body.get("status") == "ok"
+            results.put((call_id, body))
+            if drop:
+                # Model the server receiving the result but losing the HTTP
+                # acknowledgement when the SSE channel goes away.
+                connected.wait(timeout=15)
+                self.close_connection = True
+                return
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"{}")
@@ -53,8 +62,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def call_file(op, path, *, timeout=10, expected_status="ok", **payload):
-    call_id = f"file-{uuid.uuid4().hex}"
+def call_file(op, path, *, timeout=10, expected_status="ok", call_id=None, **payload):
+    call_id = call_id or f"file-{uuid.uuid4().hex}"
     calls.put(
         {
             "call_id": call_id,
@@ -70,7 +79,7 @@ def call_file(op, path, *, timeout=10, expected_status="ok", **payload):
         }
     )
     received_id, body = results.get(timeout=15)
-    assert received_id == call_id, (received_id, call_id)
+    assert received_id == call_id, (received_id, call_id, body.get("error"))
     assert body.get("status") == expected_status, body
     return body if op == "exec" else body["result"]
 
@@ -123,10 +132,18 @@ def verify_desktop_reconnect():
     # daemon stdin. Windows child processes must not share that pending pipe read.
     python = os.environ.get("LAMBCHAT_SMOKE_PYTHON", sys.executable)
     command = f'"{python}" -c "print(2)"'
-    assert call_file("exec", "", command=command)["stdout"].strip() == "2"
+    global lost_receipt_id
+    lost_receipt_id = f"lost-{uuid.uuid4().hex}"
     connected.clear()
+    first = call_file("exec", "", command=command, call_id=lost_receipt_id)
+    assert first["stdout"].strip() == "2", first
     calls.put(None)
     assert connected.wait(timeout=15), "Daemon did not reconnect"
+    # The daemon must report the interrupted call before accepting new work.
+    interrupted_id, interrupted = results.get(timeout=15)
+    assert interrupted_id == lost_receipt_id, (interrupted_id, lost_receipt_id)
+    assert interrupted["status"] == "error", interrupted
+    assert interrupted["error"].startswith("connection_interrupted:"), interrupted
     version = call_file("exec", "", command=f'"{python}" --version')
     assert "Python" in version["stdout"], version
     for _ in range(5):

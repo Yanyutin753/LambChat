@@ -10,7 +10,7 @@ android {
         manifestPlaceholders = [appDisplayLabel: "@string/app_name"]
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 21518001
+        versionCode 21518002
         versionName "2.15.18"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
