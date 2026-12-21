@@ -4,12 +4,14 @@ import base64
 import json
 import os
 import queue
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -34,6 +36,8 @@ class Handler(BaseHTTPRequestHandler):
                 call = calls.get(timeout=1)
             except queue.Empty:
                 continue
+            if call is None:
+                return  # Close the live SSE response and force a real daemon reconnect.
             self.wfile.write(b"event: tool_call\ndata: " + json.dumps(call).encode() + b"\n\n")
             self.wfile.flush()
 
@@ -49,14 +53,14 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def call_file(op, path, **payload):
+def call_file(op, path, *, timeout=10, expected_status="ok", **payload):
     call_id = f"file-{uuid.uuid4().hex}"
     calls.put(
         {
             "call_id": call_id,
             "machine_id": "packaging-smoke",
             "op": op,
-            "timeout": 10,
+            "timeout": timeout,
             "payload": {
                 "cwd": f"/workspace/.selected/{WORKSPACE_ID}",
                 "path": path,
@@ -67,8 +71,8 @@ def call_file(op, path, **payload):
     )
     received_id, body = results.get(timeout=15)
     assert received_id == call_id, (received_id, call_id)
-    assert body.get("status") == "ok", body
-    return body["result"]
+    assert body.get("status") == expected_status, body
+    return body if op == "exec" else body["result"]
 
 
 def verify_files(selected, root):
@@ -114,6 +118,93 @@ def verify_files(selected, root):
     print("DAEMON_STALE_WRITE_AND_RECOVERY_PASS", flush=True)
 
 
+def verify_desktop_reconnect():
+    # Disconnect cleanup starts the desktop control thread, which blocks reading
+    # daemon stdin. Windows child processes must not share that pending pipe read.
+    python = os.environ.get("LAMBCHAT_SMOKE_PYTHON", sys.executable)
+    command = f'"{python}" -c "print(2)"'
+    assert call_file("exec", "", command=command)["stdout"].strip() == "2"
+    connected.clear()
+    calls.put(None)
+    assert connected.wait(timeout=15), "Daemon did not reconnect"
+    version = call_file("exec", "", command=f'"{python}" --version')
+    assert "Python" in version["stdout"], version
+    for _ in range(5):
+        probe = call_file("exec", "", command=command, timeout=5)
+        assert probe["stdout"].strip() == "2", probe
+    print("DAEMON_DESKTOP_RECONNECT_PYTHON_PASS", flush=True)
+
+
+def verify_python_and_large_file(selected):
+    # Keep daemon stdin open. Non-interactive children must see EOF immediately.
+    target = "generated.png"
+
+    # A valid RGB PNG above the old 2 MiB fallback cap, without requiring Pillow in CI.
+    def png_chunk(tag, payload):
+        return (
+            struct.pack(">I", len(payload))
+            + tag
+            + payload
+            + struct.pack(">I", zlib.crc32(tag + payload))
+        )
+
+    header = struct.pack(">IIBBBBB", 1080, 1440, 8, 2, 0, 0, 0)
+    rows = (b"\0" + b"\x10\x80\x50" * 1080) * 1440
+    data = (
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", header)
+        + png_chunk(b"IDAT", zlib.compress(rows, level=0))
+        + png_chunk(b"IEND", b"")
+    )
+    python = os.environ.get("LAMBCHAT_SMOKE_PYTHON", sys.executable)
+    for offset in range(0, len(data), 1024 * 1024):
+        chunk = data[offset : offset + 1024 * 1024]
+        result = call_file(
+            "fs_upload",
+            target,
+            offset=offset,
+            truncate=offset == 0,
+            content_b64=base64.b64encode(chunk).decode(),
+        )
+        assert result["written"] == len(chunk), result
+    assert (selected / target).read_bytes() == data
+    script = selected / "probe.py"
+    script.write_text(
+        "import sys, pathlib\n"
+        "assert sys.stdin.read() == ''\n"
+        "print(len(pathlib.Path('generated.png').read_bytes()))\n",
+        encoding="utf-8",
+    )
+    for args in ('-c "print(1+1)"', "probe.py", "-S -E probe.py"):
+        result = call_file("exec", "", command=f'"{python}" {args}')
+        assert result["exit_code"] == 0, result
+        assert result["stdout"].strip() == ("2" if args.startswith("-c") else str(len(data)))
+    if os.environ.get("LAMBCHAT_SMOKE_PIL") == "1":
+        script.write_text(
+            "from PIL import Image\n"
+            "with Image.open('generated.png') as image:\n"
+            "    image.load()\n"
+            "    print(image.size)\n",
+            encoding="utf-8",
+        )
+        for _ in range(5):
+            probe = call_file("exec", "", command=f'"{python}" probe.py')
+            assert probe["stdout"].strip() == "(1080, 1440)", probe
+        print("DAEMON_PIL_DECODE_PASS", flush=True)
+    stalled = call_file(
+        "exec",
+        "",
+        timeout=2,
+        expected_status="error",
+        command=f'"{python}" -c "import time; print(123); time.sleep(30)"',
+    )
+    assert stalled["error"] == "timeout" and "123" in stalled["stdout"], stalled
+    assert "process_running" in stalled["stderr"], stalled
+    recovered = call_file("exec", "", command=f'"{python}" -c "print(42)"')
+    assert recovered["stdout"].strip() == "42", recovered
+    print("DAEMON_PYTHON_LARGE_FILE_PASS", flush=True)
+
+
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 with tempfile.TemporaryDirectory(prefix="lambchat-network-smoke-") as temp:
@@ -148,7 +239,8 @@ with tempfile.TemporaryDirectory(prefix="lambchat-network-smoke-") as temp:
     env = dict(
         os.environ,
         LAMBCHAT_HOME=temp,
-        PYTHONUNBUFFERED="1",
+        LAMBCHAT_DESKTOP_CONTROL=uuid.uuid4().hex,
+        LAMBCHAT_DESKTOP_CONTROL_OWNER_PID=str(os.getpid()),
         PYTHONPATH=str(Path(__file__).resolve().parents[1]),
     )
     command = (
@@ -157,7 +249,9 @@ with tempfile.TemporaryDirectory(prefix="lambchat-network-smoke-") as temp:
         else [sys.executable, "-m", "lambchat_sandbox"]
     )
     with (root / "daemon.log").open("w+", encoding="utf-8") as log:
-        proc = subprocess.Popen([*command, "run"], env=env, stdout=log, stderr=log)
+        proc = subprocess.Popen(
+            [*command, "run"], env=env, stdin=subprocess.PIPE, stdout=log, stderr=log
+        )
         try:
             ok = False
             deadline = time.monotonic() + 10
@@ -170,6 +264,8 @@ with tempfile.TemporaryDirectory(prefix="lambchat-network-smoke-") as temp:
                 time.sleep(0.1)
             assert ok, "Daemon did not establish its SSE connection"
             verify_files(selected, root)
+            verify_desktop_reconnect()
+            verify_python_and_large_file(selected)
         except BaseException:
             log.flush()
             print((root / "daemon.log").read_text(encoding="utf-8"), file=sys.stderr)

@@ -358,17 +358,25 @@ async def upload_url_to_sandbox(
         return await _json_dumps_result({"success": False, "error": "File unavailable"})
     if key is not None:
         from src.infra.auth.tool_authority import require_tool_file_read
+        from src.infra.backend.local import WorkspaceAliasBackend
 
         try:
             await require_tool_file_read(user_id)
         except AppError:
             return await _json_dumps_result({"success": False, "error": "File unavailable"})
         records = get_file_record_storage()
-        if await records.is_private_key(key):
+        private = await records.is_private_key(key)
+        local = isinstance(getattr(backend, "default", backend), WorkspaceAliasBackend)
+        # Local workspaces already support daemon streaming and legacy fs chunks.
+        # Keep signed URLs and Python out of the client-side transfer entirely.
+        if private or (local and not urlparse(url).query):
             if not user_id or not session_id:
                 return await _json_dumps_result({"success": False, "error": "File unavailable"})
             try:
-                await records.require_private_access(key, user_id, session_id)
+                if private:
+                    await records.require_private_access(key, user_id, session_id)
+                else:
+                    await require_file_access(key, user_id, session_id=session_id)
                 from src.infra.storage.s3.service import get_or_init_storage
 
                 storage = await get_or_init_storage()

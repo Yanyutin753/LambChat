@@ -137,6 +137,7 @@ def test_win_shell_uses_drive_path_for_cwd_and_workspace_env(
     result = Executor(tmp_path)._execute_windows("echo ok", Path(native), 5, detach=detach)
     assert result["exit_code"] == 0
     assert str(captured["cwd"]) == expected
+    assert captured["stdin"] == executor_mod.subprocess.DEVNULL
     assert captured["env"]["LAMBCHAT_WORKSPACE"] == expected
 
 
