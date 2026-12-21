@@ -1224,3 +1224,37 @@ async def test_upload_preserves_authenticated_ack_consumed_during_window_wait(
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     assert not fake.kv
+
+
+@pytest.mark.parametrize("ack", [True, False])
+async def test_exec_preserves_partial_output_during_timeout_return_trip(fake, monkeypatch, ack):
+    monkeypatch.setattr(dispatch_module, "_BLPOP_TIMEOUT", 0.01)
+
+    async def daemon():
+        await asyncio.sleep(0.01)
+        req = json.loads(await fake.lpop("sandbox:req:u1"))
+        key = f"sandbox:resp:{req['call_id']}"
+        if ack:
+            await fake.rpush(key, json.dumps({"user_id": "u1", "stage": "ack"}))
+        await asyncio.sleep(req["timeout"] + 0.04)
+        await fake.rpush(
+            key,
+            json.dumps(
+                {
+                    "user_id": "u1",
+                    "stage": "done",
+                    "status": "error",
+                    "stdout": "python started",
+                    "exit_code": None,
+                    "error": "timeout",
+                }
+            ),
+        )
+
+    task = asyncio.create_task(daemon())
+    try:
+        result = await dispatch_local_call("u1", "exec", {}, timeout=0.1)
+    finally:
+        await task
+    assert result["stdout"] == "python started"
+    assert result["error"] == "timeout"

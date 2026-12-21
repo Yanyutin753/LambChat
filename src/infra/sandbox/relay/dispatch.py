@@ -268,13 +268,16 @@ async def dispatch_local_call(
     ack_at: float | None = None
     outcome = "error"
     ack_deadline = start + settings.SANDBOX_LOCAL_ACK_TIMEOUT
-    exec_deadline = start + exec_timeout
+    # Short commands skip ACK. Allow cleanup and the final POST even in that case,
+    # without increasing the daemon budget or re-sending after the command deadline.
+    command_deadline = start + exec_timeout
+    exec_deadline = command_deadline + (2.0 if op == "exec" and exec_timeout > 0 else 0)
     next_repush = repusher.next_due()
     try:
         await _bind_call(redis, call_id, user_id, target, exec_timeout)
         await repusher.push()
         while time.monotonic() < exec_deadline:
-            if not acked and time.monotonic() >= next_repush:
+            if not acked and next_repush <= time.monotonic() < command_deadline:
                 await repusher.push()
                 next_repush = repusher.next_due()
             remaining = exec_deadline - time.monotonic()

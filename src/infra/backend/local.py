@@ -198,10 +198,8 @@ class LocalSandboxBackend(LocalFsTransferMixin, BaseSandbox):
     async def aexecute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
         """模型面向的 exec 入口。
 
-        dispatch 兜底死线与 daemon 执行器超时同值，但时钟起点更早（含队列
-        往返/进程拉起延迟），超时赛跑恒先到期——届时 executor 的 timeout 结局
-        已无法回传。命令超时对模型是「命令结局」而非中继故障：就地转成与
-        executor 超时同构的 ExecuteResponse（timeout 标记 + exit_code=None），
+        exec 预留结果回传时间，优先保留 daemon 超时前的输出。
+        若仍未收到结果，转换为带 timeout 标记和 exit_code=None 的响应，
         模型可见结局并自行换策略；其余 AppError 照抛。plumbing 内部路径
         （上传/下载命令）走 `_aexecute_dispatch`，超时仍原样上抛。
         """
