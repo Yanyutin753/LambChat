@@ -7,6 +7,7 @@
 - auto 模式按 anysearch → deepseek → tavily → brave → searxng 顺序回退，钉死某供应商时不回退。
 - keenable 无需 key（公开端点），只在显式选择时使用，不参与 auto；KEENABLE_API_KEY 可选。
 - specstream 使用 SPECSTREAM_API_KEYS 轮询，只在显式选择时使用，不参与 auto。
+- tinyfish 使用 TINYFISH_API_KEYS 轮询，只在显式选择时使用，不参与 auto。
 """
 
 from __future__ import annotations
@@ -32,6 +33,11 @@ KEENABLE_PUBLIC_SEARCH_URL = "https://api.keenable.ai/v1/search/public"
 KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
 KEENABLE_SNIPPET_MAX_CHARS = 1000
 SPECSTREAM_SEARCH_URL = "https://api.specstream.ai/v1/web-search"
+TINYFISH_SEARCH_URL = "https://api.search.tinyfish.ai"
+TINYFISH_CLIENT_NAME = "lambchat"
+TINYFISH_QUERY_MAX_CHARS = 2000
+# TinySearch 用 recency_minutes 表达时间范围。
+_TINYFISH_RECENCY_MINUTES = {"day": 1440, "week": 10080, "month": 43200, "year": 525600}
 
 # 归一化 time_range（Tavily/SearXNG 原生支持，Brave 映射为 freshness）
 _TIME_RANGE_ALIASES = {"d": "day", "w": "week", "m": "month", "y": "year"}
@@ -54,6 +60,7 @@ _PROVIDER_KEY_SETTINGS = {
     "tavily": "TAVILY_API_KEYS",
     "brave": "BRAVE_API_KEYS",
     "specstream": "SPECSTREAM_API_KEYS",
+    "tinyfish": "TINYFISH_API_KEYS",
 }
 _PROVIDER_ORDER = ("anysearch", "deepseek", "tavily", "brave", "searxng")
 
@@ -582,6 +589,83 @@ async def specstream_search(
     return _result(query=query, provider="specstream", results=results)
 
 
+# ---------------------------------------------------------------------------
+# TinyFish (TinySearch)
+# ---------------------------------------------------------------------------
+
+
+def _tinyfish_error_message(response: httpx.Response) -> str:
+    """TinyFish 错误体为 {"error": {"code", "message"}}，只取 message。"""
+    try:
+        body = response.json()
+    except Exception:
+        return ""
+    error = body.get("error") if isinstance(body, dict) else None
+    return (_clean(error.get("message")) or "") if isinstance(error, dict) else ""
+
+
+async def tinyfish_search(
+    client: httpx.AsyncClient,
+    api_key: str,
+    query: str,
+    max_results: int,
+    time_range: str | None,
+) -> dict[str, Any]:
+    """TinySearch：无数量参数，每次一页，本地截取；未传地区和语言时默认美国英文。"""
+    params: dict[str, Any] = {"query": query[:TINYFISH_QUERY_MAX_CHARS]}
+    if time_range:
+        params["recency_minutes"] = _TINYFISH_RECENCY_MINUTES[time_range]
+
+    async with unpriced_usage(operation="web_search", provider="tinyfish") as observe:
+        response = await client.get(
+            TINYFISH_SEARCH_URL,
+            params=params,
+            headers={
+                "Accept": "application/json",
+                "X-API-Key": api_key,
+                "X-TF-Client-Name": TINYFISH_CLIENT_NAME,
+            },
+        )
+        observe(response=response)
+        try:
+            _raise_for_status(response)
+        except ProviderRequestError as exc:
+            raise ProviderRequestError(
+                exc.status_code,
+                _tinyfish_error_message(response) or "TinyFish request failed",
+                exc.retry_after,
+            ) from None
+        try:
+            body = response.json()
+        except ValueError:
+            raise ProviderRequestError(502, "Invalid TinyFish response") from None
+        items = body.get("results") if isinstance(body, dict) else None
+        if not isinstance(items, list):
+            raise ProviderRequestError(502, "Invalid TinyFish response")
+        observe(response=response, result_count=len(items))
+
+    results = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        url = _clean(item.get("url")) or ""
+        if not url.startswith(("http://", "https://")):
+            continue
+        results.append(
+            {
+                "title": _clean(item.get("title")) or "",
+                "url": url,
+                "snippet": _clean(item.get("snippet")) or "",
+                "score": None,
+                "favicon_url": None,
+                "published_date": _clean(item.get("date")),
+            }
+        )
+        if len(results) >= max(1, int(max_results)):
+            break
+    return _result(query=query, provider="tinyfish", results=results)
+
+
 PROVIDER_FUNCS: dict[str, Callable[..., Any]] = {
     "anysearch": anysearch_search,
     "deepseek": deepseek_search,
@@ -590,6 +674,7 @@ PROVIDER_FUNCS: dict[str, Callable[..., Any]] = {
     "searxng": searxng_search,
     "keenable": keenable_search,
     "specstream": specstream_search,
+    "tinyfish": tinyfish_search,
 }
 
 

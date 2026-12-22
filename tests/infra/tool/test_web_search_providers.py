@@ -300,6 +300,7 @@ def _configure(monkeypatch: pytest.MonkeyPatch, **values: Any) -> None:
         "SEARXNG_API_KEY": "",
         "KEENABLE_API_KEY": "",
         "SPECSTREAM_API_KEYS": "",
+        "TINYFISH_API_KEYS": "",
     }
     defaults.update(values)
     for key, value in defaults.items():
@@ -729,3 +730,128 @@ async def test_specstream_time_range_is_not_supported(monkeypatch: pytest.Monkey
 def test_specstream_is_not_in_auto_chain(monkeypatch: pytest.MonkeyPatch) -> None:
     _configure(monkeypatch, WEB_SEARCH_PROVIDER="auto", SPECSTREAM_API_KEYS="ss-a")
     assert "specstream" not in wsp.resolve_provider_chain()
+
+
+# ---------------------------------------------------------------------------
+# TinyFish (TinySearch)
+# ---------------------------------------------------------------------------
+
+
+def _ok_tinyfish() -> _FakeResponse:
+    return _FakeResponse(
+        json_data={
+            "query": "hello",
+            "results": [
+                {
+                    "position": 1,
+                    "site_name": "a",
+                    "title": "A",
+                    "url": "https://t/1",
+                    "snippet": "snip a",
+                    "date": "Jul 28, 2026",
+                },
+                {"position": 2, "title": "no url", "snippet": "dropped"},
+                {"position": 3, "title": "B", "url": "https://t/2", "snippet": None},
+                {"position": 4, "title": "C", "url": "https://t/3", "snippet": "snip c"},
+            ],
+        }
+    )
+
+
+async def test_tinyfish_search_request_and_results() -> None:
+    client = _FakeHttpClient([_ok_tinyfish()])
+
+    out = await wsp.tinyfish_search(client, "tf-k", "hello", 2, None)
+
+    req = client.requests[0]
+    assert req["method"] == "GET"
+    assert req["url"] == wsp.TINYFISH_SEARCH_URL
+    assert req["params"] == {"query": "hello"}
+    assert req["headers"]["X-API-Key"] == "tf-k"
+    assert req["headers"]["X-TF-Client-Name"] == "lambchat"
+    assert out["provider"] == "tinyfish"
+    assert [r["url"] for r in out["results"]] == ["https://t/1", "https://t/2"]
+    assert out["results"][0]["snippet"] == "snip a"
+    assert out["results"][0]["published_date"] == "Jul 28, 2026"
+    assert out["results"][1]["snippet"] == ""
+    assert out["results"][1]["published_date"] is None
+
+
+@pytest.mark.parametrize(
+    ("time_range", "minutes"),
+    [("day", 1440), ("week", 10080), ("month", 43200), ("year", 525600)],
+)
+async def test_tinyfish_time_range_maps_to_recency_minutes(time_range: str, minutes: int) -> None:
+    client = _FakeHttpClient([_ok_tinyfish()])
+
+    await wsp.tinyfish_search(client, "tf-k", "hello", 5, time_range)
+
+    assert client.requests[0]["params"] == {"query": "hello", "recency_minutes": minutes}
+
+
+async def test_tinyfish_cuts_long_queries_to_the_api_limit() -> None:
+    client = _FakeHttpClient([_ok_tinyfish()])
+
+    await wsp.tinyfish_search(client, "tf-k", "x" * 2500, 5, None)
+
+    assert client.requests[0]["params"]["query"] == "x" * 2000
+
+
+async def test_tinyfish_search_rejects_missing_results() -> None:
+    client = _FakeHttpClient([_FakeResponse(json_data={"data": {"results": []}})])
+
+    with pytest.raises(wsp.ProviderRequestError) as exc_info:
+        await wsp.tinyfish_search(client, "tf-k", "hello", 5, None)
+
+    assert exc_info.value.status_code == 502
+
+
+async def test_tinyfish_search_surfaces_error_message() -> None:
+    client = _FakeHttpClient(
+        [
+            _FakeResponse(
+                status_code=401,
+                json_data={
+                    "error": {"code": "INVALID_API_KEY", "message": "Invalid or expired API key"}
+                },
+            )
+        ]
+    )
+
+    with pytest.raises(wsp.ProviderRequestError) as exc_info:
+        await wsp.tinyfish_search(client, "tf-k", "hello", 5, None)
+
+    assert exc_info.value.status_code == 401
+    assert str(exc_info.value) == "Invalid or expired API key"
+
+
+async def test_tinyfish_rotates_keys_after_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure(monkeypatch, WEB_SEARCH_PROVIDER="tinyfish", TINYFISH_API_KEYS="tf-a,tf-b")
+    r429 = _FakeResponse(
+        status_code=429,
+        headers={"retry-after": "5"},
+        json_data={"error": {"code": "RATE_LIMIT_EXCEEDED", "message": "Busy"}},
+    )
+    client = _fake_client(monkeypatch, [r429, _ok_tinyfish()])
+
+    out = await wsp.execute_web_search("hello", 5, "week")
+
+    assert out["success"] is True
+    assert out["provider"] == "tinyfish"
+    assert [r["headers"]["X-API-Key"] for r in client.requests] == ["tf-a", "tf-b"]
+    assert client.requests[1]["params"]["recency_minutes"] == 10080
+
+
+async def test_tinyfish_without_keys_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure(monkeypatch, WEB_SEARCH_PROVIDER="tinyfish", SPECSTREAM_API_KEYS="ss-a")
+    client = _fake_client(monkeypatch, [])
+
+    out = await wsp.execute_web_search("hello", 5, None)
+
+    assert out["success"] is False
+    assert client.requests == []
+
+
+def test_tinyfish_is_not_in_auto_chain(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure(monkeypatch, WEB_SEARCH_PROVIDER="auto", TINYFISH_API_KEYS="tf-a")
+    assert "tinyfish" not in wsp.resolve_provider_chain()
