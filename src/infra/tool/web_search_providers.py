@@ -594,16 +594,6 @@ async def specstream_search(
 # ---------------------------------------------------------------------------
 
 
-def _tinyfish_error_message(response: httpx.Response) -> str:
-    """TinyFish 错误体为 {"error": {"code", "message"}}，只取 message。"""
-    try:
-        body = response.json()
-    except Exception:
-        return ""
-    error = body.get("error") if isinstance(body, dict) else None
-    return (_clean(error.get("message")) or "") if isinstance(error, dict) else ""
-
-
 async def tinyfish_search(
     client: httpx.AsyncClient,
     api_key: str,
@@ -631,9 +621,7 @@ async def tinyfish_search(
             _raise_for_status(response)
         except ProviderRequestError as exc:
             raise ProviderRequestError(
-                exc.status_code,
-                _tinyfish_error_message(response) or "TinyFish request failed",
-                exc.retry_after,
+                exc.status_code, "TinyFish request failed", exc.retry_after
             ) from None
         try:
             body = response.json()
@@ -773,6 +761,10 @@ async def _search_with_pool(
         except ProviderRequestError as e:
             if provider == "deepseek" and e.status_code == 400:
                 errors.append("deepseek: query must contain 1 to 128 characters")
+                break
+            # TinySearch 400/403 拒绝的是这次请求（403 为上游拒绝），不是 key。
+            if provider == "tinyfish" and e.status_code in (400, 403):
+                errors.append(f"tinyfish: HTTP {e.status_code}")
                 break
             cooldown = _cooldown_seconds(e)
             pool.mark_cooldown(index, cooldown)

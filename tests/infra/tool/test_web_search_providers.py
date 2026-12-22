@@ -806,7 +806,7 @@ async def test_tinyfish_search_rejects_missing_results() -> None:
     assert exc_info.value.status_code == 502
 
 
-async def test_tinyfish_search_surfaces_error_message() -> None:
+async def test_tinyfish_search_hides_the_error_body() -> None:
     client = _FakeHttpClient(
         [
             _FakeResponse(
@@ -822,7 +822,28 @@ async def test_tinyfish_search_surfaces_error_message() -> None:
         await wsp.tinyfish_search(client, "tf-k", "hello", 5, None)
 
     assert exc_info.value.status_code == 401
-    assert str(exc_info.value) == "Invalid or expired API key"
+    assert str(exc_info.value) == "TinyFish request failed"
+
+
+@pytest.mark.parametrize("status", [400, 403])
+async def test_tinyfish_request_refusal_does_not_cool_keys(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    _configure(monkeypatch, WEB_SEARCH_PROVIDER="tinyfish", TINYFISH_API_KEYS="tf-a,tf-b")
+    refused = _FakeResponse(
+        status_code=status,
+        json_data={"error": {"code": "FORBIDDEN", "message": "refused"}},
+    )
+    client = _fake_client(monkeypatch, [refused, _ok_tinyfish()])
+
+    first = await wsp.execute_web_search("refused query", 5, None)
+    second = await wsp.execute_web_search("hello", 5, None)
+
+    assert first["success"] is False
+    assert f"tinyfish: HTTP {status}" in first["details"]
+    assert second["success"] is True
+    # One request per search: the refused query is not retried on other keys.
+    assert [r["headers"]["X-API-Key"] for r in client.requests] == ["tf-a", "tf-b"]
 
 
 async def test_tinyfish_rotates_keys_after_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
