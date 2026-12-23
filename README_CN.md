@@ -10,7 +10,7 @@
 [![deepagents](https://img.shields.io/badge/deepagents-Latest-purple.svg)](https://github.com/langchain-ai/deepagents)
 [![MongoDB](https://img.shields.io/badge/MongoDB-Latest-green.svg)](https://www.mongodb.com/)
 [![Redis](https://img.shields.io/badge/Redis-Latest-red.svg)](https://redis.io/)
-[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 [English](README.md) · [简体中文](README_CN.md) · [文档](https://yanyutin753.github.io/LambChat/zh/) · [参与贡献](CONTRIBUTING.md)
 
@@ -370,7 +370,9 @@ pnpm run docs:build
 
 ## 许可证
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg?style=for-the-badge)](LICENSE)
+
+LambChat 基于 **MIT + NO CLAUDE License (MITNC-1.0)** 发布：对所有人保留 MIT 式许可，但不授予 Anthropic, PBC 及其关联方任何权利。完整条款见 [LICENSE](LICENSE)。
 
 > **注意** — 项目名称 **"LambChat"** 及其 logo 不得更改或移除。
 

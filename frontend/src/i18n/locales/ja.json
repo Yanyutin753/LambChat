@@ -2566,8 +2566,8 @@
     "projectFiles": "プロジェクトファイル"
   },
   "footer": {
-    "mit": "MIT",
-    "mitLicense": "MIT ライセンス",
+    "mit": "MITNC-1.0",
+    "mitLicense": "MITNC-1.0 ライセンス",
     "openSource": "オープンソース",
     "resources": "リソース"
   },

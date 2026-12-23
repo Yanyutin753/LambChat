@@ -1,6 +1,6 @@
 # LambChat 开发指南
 
-本文件是 LambChat 项目唯一的开发规范（single source of truth）。`CLAUDE.md` 等其他 Agent 指引文件只做转发，不要在别处复制维护本文件内容。
+本文件是 LambChat 项目唯一的开发规范（single source of truth）。其他 Agent 指引文件只做转发，不要在别处复制维护本文件内容。
 
 优先响应当前请求；当请求未提供特殊说明时，遵循以下项目约定。
 

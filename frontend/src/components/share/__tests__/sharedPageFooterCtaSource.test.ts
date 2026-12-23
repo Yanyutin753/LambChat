@@ -18,3 +18,8 @@ test("shared page footer CTA keeps a simple branded banner treatment", () => {
   expect(sharedPageSource).toMatch(/BrandLogo className="size-6"/);
   expect(sharedPageSource).toMatch(/group-hover:translate-x-1/);
 });
+
+test("shared page footer CTA names the MITNC-1.0 license, not plain MIT", () => {
+  expect(sharedPageSource).toMatch(/Open Source &middot; MITNC-1\.0/);
+  expect(sharedPageSource).not.toMatch(/&middot; MIT</);
+});
