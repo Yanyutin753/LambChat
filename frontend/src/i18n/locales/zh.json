@@ -2566,8 +2566,8 @@
     "projectFiles": "项目文件"
   },
   "footer": {
-    "mit": "MIT",
-    "mitLicense": "MIT 许可证",
+    "mit": "MITNC-1.0",
+    "mitLicense": "MITNC-1.0 许可证",
     "openSource": "开源",
     "resources": "资源"
   },
@@ -3959,6 +3959,7 @@
     "SEARXNG_API_KEY": "SearXNG API 密钥（实例未开启鉴权时留空）",
     "SEARXNG_BASE_URL": "SearXNG 实例地址（如 https://searx.example）",
     "SPECSTREAM_API_KEYS": "SpecStream API 密钥，多个用英文逗号分隔（自动轮询；仅在选择 specstream 时使用）",
+    "TINYFISH_API_KEYS": "TinyFish API 密钥（用于 TinySearch），多个用英文逗号分隔（自动轮询；仅在选择 tinyfish 时使用）",
     "SESSION_TITLE_API_BASE": "兼容旧配置保留。标题生成的 provider、API 地址和密钥现在来自所选模型配置。",
     "SESSION_TITLE_API_KEY": "兼容旧配置保留。标题生成的 provider、API 地址和密钥现在来自所选模型配置。",
     "SESSION_TITLE_MODEL": "用于生成会话标题的模型配置。留空使用默认模型。旧的模型值仍兼容。",

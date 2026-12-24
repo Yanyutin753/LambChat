@@ -1,6 +1,7 @@
 {
   "name": "lambchat-frontend",
   "private": true,
+  "license": "SEE LICENSE IN ../LICENSE",
   "version": "2.15.18",
   "type": "module",
   "scripts": {

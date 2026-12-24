@@ -692,7 +692,7 @@ class TaskExecutor(TaskSessionStatusMixin):
                 session_id, TaskStatus.FAILED, error_msg, run_id=run_id
             )
         logger.error(
-            f"Task failed: session={session_id}, run_id={run_id}, error={error}", exc_info=True
+            f"Task failed: session={session_id}, run_id={run_id}, error={error_msg}", exc_info=True
         )
 
         # 先刷新所有缓冲，确保已产生的事件不丢失

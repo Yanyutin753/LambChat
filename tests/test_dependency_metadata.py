@@ -2,11 +2,36 @@
 
 from __future__ import annotations
 
+import json
 import tomllib
 from pathlib import Path
 from urllib.parse import urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_package_manifests_reference_existing_root_license_file() -> None:
+    root_license = (PROJECT_ROOT / "LICENSE").resolve()
+    assert root_license.is_file()
+
+    pyproject = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text())
+    license_files = pyproject["project"].get("license-files", [])
+    assert license_files, "pyproject.toml must declare license-files"
+    for entry in license_files:
+        assert (PROJECT_ROOT / entry).resolve() == root_license
+
+    tauri_dir = PROJECT_ROOT / "frontend" / "src-tauri"
+    cargo = tomllib.loads((tauri_dir / "Cargo.toml").read_text())
+    cargo_license_file = cargo["package"].get("license-file")
+    assert cargo_license_file, "frontend/src-tauri/Cargo.toml must declare package.license-file"
+    assert (tauri_dir / cargo_license_file).resolve() == root_license
+
+    frontend_dir = PROJECT_ROOT / "frontend"
+    package_json = json.loads((frontend_dir / "package.json").read_text())
+    npm_license = package_json.get("license", "")
+    assert npm_license.startswith("SEE LICENSE IN ")
+    npm_license_rel = npm_license.removeprefix("SEE LICENSE IN ").strip()
+    assert (frontend_dir / npm_license_rel).resolve() == root_license
 
 
 def test_project_dependencies_do_not_reference_local_paths() -> None:

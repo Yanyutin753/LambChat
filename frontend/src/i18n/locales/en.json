@@ -2566,8 +2566,8 @@
     "projectFiles": "Project files"
   },
   "footer": {
-    "mit": "MIT",
-    "mitLicense": "MIT License",
+    "mit": "MITNC-1.0",
+    "mitLicense": "MITNC-1.0 License",
     "openSource": "Open Source",
     "resources": "Resources"
   },
@@ -3959,6 +3959,7 @@
     "SEARXNG_API_KEY": "SearXNG API key (leave empty if the instance has no auth)",
     "SEARXNG_BASE_URL": "SearXNG instance URL (e.g. https://searx.example)",
     "SPECSTREAM_API_KEYS": "SpecStream API keys, comma-separated for rotation (used only when WEB_SEARCH_PROVIDER=specstream)",
+    "TINYFISH_API_KEYS": "TinyFish API keys for TinySearch, comma-separated for rotation (used only when WEB_SEARCH_PROVIDER=tinyfish)",
     "SESSION_TITLE_API_BASE": "Legacy setting kept for compatibility. Title generation provider, API base, and key now come from the selected model configuration.",
     "SESSION_TITLE_API_KEY": "Legacy setting kept for compatibility. Title generation provider, API base, and key now come from the selected model configuration.",
     "SESSION_TITLE_MODEL": "Model configuration for session title generation. Leave empty to use the default model. Legacy model values are still supported.",

@@ -900,3 +900,16 @@ class AppError(Exception):
             return str(self.args_data.get(match.group(1), match.group(0)))
 
         return re.sub(r"\{\{(\w+)\}\}", _sub, self.message)
+
+
+def error_display_message(error: BaseException) -> str:
+    """事件/日志侧统一取「可直接展示」的错误文案。
+
+    AppError 只带 args 时 ``str()`` 是未插值的 ``{{param}}`` 模板原文
+    （#807 / #1406 / #1434 三处泄漏的同族根因），SSE 错误事件与终态日志
+    必须走本 helper：AppError → ``display_message``；其余 → ``str()``
+    （空串回退类型名）。
+    """
+    if isinstance(error, AppError):
+        return error.display_message
+    return str(error) or type(error).__name__
