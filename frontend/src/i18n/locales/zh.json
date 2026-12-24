@@ -2566,8 +2566,8 @@
     "projectFiles": "项目文件"
   },
   "footer": {
-    "mit": "MIT",
-    "mitLicense": "MIT 许可证",
+    "mit": "MITNC-1.0",
+    "mitLicense": "MITNC-1.0 许可证",
     "openSource": "开源",
     "resources": "资源"
   },

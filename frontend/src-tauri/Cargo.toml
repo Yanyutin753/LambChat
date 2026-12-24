@@ -3,7 +3,7 @@ name = "lambchat"
 version = "2.15.18"
 description = "LambChat desktop app"
 authors = ["LambChat"]
-license = ""
+license-file = "../LICENSE"
 repository = ""
 edition = "2021"
 
