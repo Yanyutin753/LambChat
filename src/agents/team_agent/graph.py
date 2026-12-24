@@ -30,6 +30,7 @@ from src.infra.logging import get_logger
 from src.infra.task.exceptions import TaskInterruptedError
 from src.infra.writer.present import Presenter, PresenterConfig
 from src.kernel.config import settings
+from src.kernel.errors import error_display_message
 
 logger = get_logger(__name__)
 
@@ -255,9 +256,10 @@ class TeamAgent(BaseGraphAgent):
             raise
 
         except Exception as e:
+            # AppError 只带 args 时 str() 是 {{machine}} 模板原文（#1434），走统一插值
             err_code = getattr(e, "error_code", None)
             yield presenter.error(
-                str(e), type(e).__name__, code=err_code.code if err_code else None
+                error_display_message(e), type(e).__name__, code=err_code.code if err_code else None
             )
             raise
 
