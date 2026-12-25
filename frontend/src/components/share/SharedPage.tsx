@@ -750,7 +750,7 @@ export function SharedPage({
                   {t("share.createYourOwn")}
                 </p>
                 <p className="mt-1.5 font-serif text-12 text-theme-text-secondary">
-                  {APP_NAME} &middot; Open Source &middot; MITNC-1.0
+                  {APP_NAME} &middot; Open Source &middot; MITNC-1.1
                 </p>
               </div>
 

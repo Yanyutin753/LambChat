@@ -108,7 +108,7 @@ Please email the security team and we will respond as soon as possible.
 
 ## 📄 License
 
-By submitting code, you agree that your contribution will be licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
+By submitting code, you agree that your contribution will be licensed under the [MIT + No Capture License (MITNC-1.1)](LICENSE).
 
 ---
 
