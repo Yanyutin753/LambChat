@@ -1,6 +1,8 @@
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import ToolMessage
@@ -129,6 +131,56 @@ async def test_subagent_tool_events_keep_reply_after_model_handoff(tool_name, wr
     event = next(event for event in presenter.emitted if event["event"] == "tool:result")
     assert event["data"]["result"] == payload
     assert message.content == reference
+
+
+@pytest.mark.parametrize("wrapper", ["tool", "command", "nested", "dict", "original"])
+@pytest.mark.parametrize("upload_ok", [True, False])
+async def test_tool_event_upload_never_rewrites_the_model_or_evidence(
+    wrapper, upload_ok, monkeypatch
+):
+    block = {"type": "file", "mime_type": "text/plain", "base64": "YWJj"}
+    message = ToolMessage(content=[block], name="read_file", tool_call_id="read-1")
+    output = {
+        "tool": message,
+        "command": Command(update={"messages": [message]}),
+        "nested": {"output": {"content": [[block]]}},
+        "dict": {"blocks": [block]},
+        "original": ToolMessage(
+            content="See the original result",
+            tool_call_id="read-1",
+            additional_kwargs={"lambchat_original_content": {"blocks": [block]}},
+        ),
+    }[wrapper]
+    before = deepcopy(output)
+    storage = SimpleNamespace(
+        upload_file=AsyncMock(return_value=SimpleNamespace(key="tool_binaries/session/file.txt"))
+    )
+    if not upload_ok:
+        storage.upload_file.side_effect = RuntimeError("storage unavailable")
+    monkeypatch.setattr(
+        "src.infra.storage.s3.service.get_or_init_storage", AsyncMock(return_value=storage)
+    )
+    presenter = FakePresenter()
+    processor = AgentEventProcessor(presenter, base_url="https://app.example")
+    await processor.process_event(
+        {
+            "event": "on_tool_end",
+            "name": "read_file",
+            "run_id": "read-1",
+            "data": {"output": output},
+            "metadata": {},
+        }
+    )
+    displayed = presenter.emitted[-1]["data"]["result"]["blocks"][0]
+    assert "base64" not in displayed
+    if upload_ok:
+        assert (
+            displayed["url"] == "https://app.example/api/upload/file/tool_binaries/session/file.txt"
+        )
+        assert displayed["size"] == 3
+    else:
+        assert displayed["upload_error"] == "binary_upload_failed"
+    assert output == before
 
 
 class FakePresenter:

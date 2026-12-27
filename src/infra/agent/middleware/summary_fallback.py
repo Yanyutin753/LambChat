@@ -24,6 +24,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from src.infra.agent.events.buffers import ActivityReferenceFilter
+from src.infra.agent.middleware.binary_tool_blocks import tool_media_references
 from src.infra.agent.middleware.compact_history import CompactHistoryMiddleware
 from src.infra.agent.middleware.summary_history import protect_summary_history
 from src.infra.agent.middleware.summary_stats import attach_summary_token_stats
@@ -33,9 +34,11 @@ from src.infra.backend.resource_authority import (
 )
 from src.infra.llm.retry import (
     is_auth_model_error,
+    is_model_file_not_found,
     is_retryable_model_error,
     model_failure_context,
 )
+from src.kernel.errors import AppError, ErrorCode
 
 if TYPE_CHECKING:
     from langchain_core.messages import AnyMessage
@@ -136,12 +139,20 @@ def _reuse_summary_prefix(
             else candidate.messages
         )
         try:
-            response = await model.with_retry(retry_if_exception_type=default_retry_on).ainvoke(
+            response = await model.with_retry(
+                retry_if_exception_type=lambda exc: (
+                    not is_model_file_not_found(exc) and default_retry_on(exc)
+                )
+            ).ainvoke(
                 prompt,
                 config={"metadata": {"lc_source": "summarization", **internal_call_metadata()}},
             )
-        except (ContextOverflowError, ModelInvalidRequestError):
-            return await original_summary(messages)
+        except Exception as exc:
+            if is_model_file_not_found(exc):
+                raise AppError(ErrorCode.FILE_READ_FAILED) from exc
+            if isinstance(exc, (ContextOverflowError, ModelInvalidRequestError)):
+                return await original_summary(messages)
+            raise
         # Reject noncompliant tool calls even when the provider ignores the no-tool policy.
         if response.tool_calls or response.invalid_tool_calls or not response.text.strip():
             return await original_summary(messages)
@@ -170,7 +181,9 @@ def _reuse_summary_prefix(
 
     @wraps(generated_summary)
     async def clean_summary(messages):
-        summary = await generated_summary(messages)
+        # Conventional summaries serialize image URLs as XML, including any
+        # historical capability. Project before selecting the summary path.
+        summary = await generated_summary(tool_media_references(list(messages)))
         stream_filter = ActivityReferenceFilter()
         return stream_filter.feed(summary) + stream_filter.finish()
 
