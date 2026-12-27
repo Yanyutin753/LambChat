@@ -2,6 +2,8 @@ import asyncio
 from typing import Any
 from unittest.mock import patch
 
+import anthropic
+import httpx2
 import pytest
 from deepagents.backends import FilesystemBackend
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
@@ -11,6 +13,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from pydantic import Field
 
 from src.infra.agent.middleware.summary_fallback import summarization_fallback_patch
+from src.kernel.errors import AppError, ErrorCode
 
 
 class RecordingModel(GenericFakeChatModel):
@@ -94,6 +97,41 @@ async def test_summary_reuses_native_system_tools_and_history_without_execution(
     assert len(list(tmp_path.rglob("*.md"))) == 1
 
 
+async def test_native_summary_does_not_send_legacy_tool_downloads(tmp_path):
+    model = RecordingModel(messages=iter([AIMessage("Preserve the file reference.")]))
+    request = request_for(model)
+    url = "/api/upload/file/tool_binaries/session/notes.txt"
+    tool = ToolMessage(
+        name="read_file", tool_call_id="read-1", content=[{"type": "file", "url": url}]
+    )
+    request.messages[2] = tool
+    await build(model, tmp_path).awrap_model_call(request, continued)
+    messages, kwargs = model.calls[0]
+    projected = next(m for m in messages if isinstance(m, ToolMessage))
+    assert projected.content[0]["type"] == "text"
+    assert "notes.txt" in projected.content[0]["text"]
+    assert kwargs["tool_choice"] == "none"
+    assert tool.content == [{"type": "file", "url": url}]
+
+
+async def test_native_summary_does_not_retry_a_missing_input_file(tmp_path):
+    model = RecordingModel(messages=iter([]))
+    model.native_error = anthropic.InternalServerError(
+        "gateway",
+        response=httpx2.Response(500, request=httpx2.Request("POST", "https://gateway.invalid")),
+        body={
+            "error": {
+                "type": "new_api_error",
+                "message": "error getting file type: failed to download file, status code: 404",
+            }
+        },
+    )
+    with pytest.raises(AppError) as exc:
+        await build(model, tmp_path).awrap_model_call(request_for(model), continued)
+    assert exc.value.error_code is ErrorCode.FILE_READ_FAILED
+    assert len(model.calls) == 1
+
+
 @pytest.mark.parametrize("failure", ["overflow", "unsupported_tool_choice", "tool_call", "empty"])
 async def test_native_summary_recovers_with_original_summary_path(tmp_path, failure):
     bad = AIMessage("")
@@ -135,6 +173,20 @@ async def test_summary_outside_model_call_keeps_original_path(tmp_path):
         await middleware._acreate_summary([HumanMessage("Manual compaction")]) == "Manual summary"
     )
     assert not model.calls[0][1].get("tools")
+
+
+@pytest.mark.parametrize("kind,filename", [("file", "notes.txt"), ("image", "chart.png")])
+async def test_manual_summary_keeps_file_reference_without_its_old_capability(
+    tmp_path, kind, filename
+):
+    model = RecordingModel(messages=iter([AIMessage("Archived notes.")]))
+    url = f"https://app.invalid/api/upload/file/tool_binaries/session/{filename}?file_token=expired"
+    tool = ToolMessage(name="read_file", tool_call_id="r", content=[{"type": kind, "url": url}])
+    await build(model, tmp_path)._acreate_summary([tool])
+    prompt = model.calls[0][0][-1].content
+    assert filename in prompt
+    assert "file_token" not in prompt
+    assert tool.content[0]["url"] == url
 
 
 async def test_nested_factory_protection_does_not_attempt_native_summary_twice(tmp_path):

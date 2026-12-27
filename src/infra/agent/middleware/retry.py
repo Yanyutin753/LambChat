@@ -31,6 +31,7 @@ from src.infra.llm.retry import (
     _error_status,
     _is_output_limit_response,
     content_moderation_message,
+    is_model_file_not_found,
     is_rate_limit_model_error,
     is_retryable_model_error,
     model_failure_context,
@@ -338,6 +339,8 @@ class ModelFallbackMiddleware(AgentMiddleware):
             # 终态判定由 executor 按真实 message:chunk 事件兜底。
             return await self._with_fallback_image_mode(new_request, handler)
         except Exception as fallback_exc:
+            if is_model_file_not_found(fallback_exc):
+                raise
             await _report_channel_failure(fallback_llm, fallback_exc)
             logger.error(
                 "[ModelFallback] Fallback model %s also failed: %s",
@@ -389,6 +392,8 @@ class ModelFallbackMiddleware(AgentMiddleware):
         try:
             response = await handler(request)
         except Exception as replay_exc:
+            if is_model_file_not_found(replay_exc):
+                raise
             await _report_channel_failure(request.model, replay_exc)
             logger.error(
                 "[ModelFallback] Primary replay also failed: %s",
@@ -426,7 +431,7 @@ class ModelFallbackMiddleware(AgentMiddleware):
         try:
             response = await handler(request)
         except Exception as exc:
-            if is_quota_error(exc):
+            if is_quota_error(exc) or is_model_file_not_found(exc):
                 raise
             _record_account_failure(account_key, exc, request.model)
             await _report_channel_failure(request.model, exc)

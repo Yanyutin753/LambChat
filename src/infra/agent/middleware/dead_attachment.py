@@ -24,9 +24,11 @@ from langchain.agents.middleware.types import (
 )
 from langchain_core.messages import HumanMessage
 
+from src.infra.llm.retry import is_model_file_not_found
 from src.infra.logging import get_logger
 from src.infra.upload.file_record import FileRecordStorage
 from src.kernel.config import settings
+from src.kernel.errors import AppError, ErrorCode
 
 logger = get_logger(__name__)
 
@@ -114,13 +116,15 @@ class DeadAttachmentFilterMiddleware(AgentMiddleware):
                 continue
             filtered.append(block)
 
+        if len(filtered) == len(content):
+            return content
         if not _has_text_block(filtered):
             filtered.append({"type": "text", "text": _UNAVAILABLE_NOTE})
         return filtered
 
     async def _collect_dead_urls(self, messages: list[Any]) -> set[str]:
         """Find upload image URLs whose file records are gone (cached per instance)."""
-        pending: dict[str, str] = {}
+        urls_by_key: dict[str, set[str]] = {}
         for message in messages:
             content = getattr(message, "content", None)
             if not isinstance(content, list):
@@ -130,30 +134,27 @@ class DeadAttachmentFilterMiddleware(AgentMiddleware):
                 if not url or url.startswith("data:"):
                     continue
                 key = _upload_key_from_url(url)
-                if key is None or key in self._alive_cache:
-                    continue
-                pending.setdefault(key, url)
+                if key is not None:
+                    urls_by_key.setdefault(key, set()).add(url)
 
-        if not pending:
-            return set()
+        pending = [key for key in urls_by_key if key not in self._alive_cache]
+        if pending:
+            try:
+                alive = await self._exists_checker(pending)
+            except Exception as e:
+                logger.warning(
+                    "DeadAttachmentFilter: existence check failed (%s); passing unchecked URLs through",
+                    type(e).__name__,
+                )
+            else:
+                self._alive_cache.update((key, key in alive) for key in pending)
 
-        keys = list(pending)
-        try:
-            alive = await self._exists_checker(keys)
-        except Exception as e:
-            logger.warning(
-                "DeadAttachmentFilter: existence check failed (%s); passing URLs through",
-                type(e).__name__,
-            )
-            return set()
-
-        dead_urls: set[str] = set()
-        for key in keys:
-            is_alive = key in alive
-            self._alive_cache[key] = is_alive
-            if not is_alive:
-                dead_urls.add(pending[key])
-        return dead_urls
+        return {
+            url
+            for key, urls in urls_by_key.items()
+            if self._alive_cache.get(key) is False
+            for url in urls
+        }
 
     async def _filter_messages(self, messages: list[Any]) -> list[Any]:
         dead_urls = await self._collect_dead_urls(messages)
@@ -188,7 +189,12 @@ class DeadAttachmentFilterMiddleware(AgentMiddleware):
         messages = await self._filter_messages(request.messages)
         if messages is not request.messages:
             request = request.override(messages=messages)
-        return await handler(request)
+        try:
+            return await handler(request)
+        except Exception as exc:
+            if is_model_file_not_found(exc):
+                raise AppError(ErrorCode.FILE_READ_FAILED) from exc
+            raise
 
 
 def _image_block_placeholder(url: str | None) -> dict[str, Any]:

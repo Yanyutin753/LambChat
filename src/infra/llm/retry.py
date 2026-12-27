@@ -16,6 +16,7 @@ from openai import APIError as OpenAIAPIError
 from openai import APIStatusError as OpenAIAPIStatusError
 
 from src.kernel.config import settings
+from src.kernel.errors import AppError, ErrorCode
 
 try:
     import httpx2 as provider_httpx
@@ -129,8 +130,28 @@ def is_rate_limit_model_error(exc: BaseException) -> bool:
     return _error_status(exc) == 429
 
 
+def is_model_file_not_found(exc: BaseException) -> bool:
+    """New API reports a missing input file as an HTTP 500 during token counting."""
+    for current in _exception_chain(exc):
+        body = getattr(current, "body", None)
+        if not isinstance(body, dict) or getattr(current, "status_code", None) != 500:
+            continue
+        # Anthropic retains the envelope; OpenAI may unwrap the inner error.
+        error = body.get("error", body)
+        if not isinstance(error, dict) or error.get("type") != "new_api_error":
+            continue
+        message = error.get("message")
+        if isinstance(message, str) and re.match(
+            r"error getting file type: failed to download file, status code: 404\b", message
+        ):
+            return True
+    return False
+
+
 def is_retryable_model_error(exc: BaseException) -> bool:
     """Return whether an LLM failure is transient and safe to retry."""
+    if is_model_file_not_found(exc):
+        return False
     for current in _exception_chain(exc):
         if isinstance(current, ValueError) and "No generations found in stream" in str(current):
             return True
@@ -388,6 +409,8 @@ async def ainvoke_with_retry(
                 raise EmptyModelResponseError("Model returned no final answer")
             return response
         except Exception as exc:
+            if is_model_file_not_found(exc):
+                raise AppError(ErrorCode.FILE_READ_FAILED) from exc
             if tracker.emitted:
                 raise
             retryable = not output_limited and retry_if(exc)

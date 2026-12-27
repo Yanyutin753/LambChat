@@ -1,6 +1,7 @@
 """Images from tool observations must reach the model without changing stored results."""
 
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -26,6 +27,108 @@ class Request:
 
 async def capture(request):
     return request
+
+
+@pytest.mark.parametrize("vision", [True, False])
+@pytest.mark.parametrize(
+    "block",
+    [
+        {
+            "type": "file",
+            "url": "https://app.example/api/upload/file/tool_binaries/session/log.txt?file_token=stale",
+        },
+        {
+            "type": "document",
+            "source": {"type": "url", "url": "/api/upload/file/tool_binaries/session/log.txt"},
+        },
+        {"type": "file", "base64": "cHJpdmF0ZQ==", "mime_type": "text/plain"},
+        {"type": "file", "upload_error": "binary_upload_failed", "mime_type": "text/plain"},
+        {"type": "image", "url": "/api/upload/file/tool_binaries/session/chart.png"},
+    ],
+)
+async def test_legacy_tool_media_never_triggers_a_provider_download(block, vision):
+    from src.infra.llm.anthropic_chat import LambChatAnthropicChatModel
+    from src.infra.llm.openai_chat import LambChatOpenAIChatModel
+
+    tool = ToolMessage(
+        content=[{"type": "text", "text": "original note"}, block],
+        name="read_file",
+        tool_call_id="read",
+        additional_kwargs={"read_file_path": "/workspace/log.txt"},
+    )
+    history = [
+        AIMessage("", tool_calls=[{"id": "read", "name": "read_file", "args": {}}]),
+        tool,
+        AIMessage("saved"),
+        HumanMessage("continue"),
+    ]
+    before = deepcopy(history)
+    middleware = ToolResultBinaryMiddleware(base_url="https://app.example", supports_vision=vision)
+    first = await middleware.awrap_model_call(Request(history), capture)
+    second = await middleware.awrap_model_call(first, capture)
+    assert second is first
+    assert history == before
+    assert first.messages[1].tool_call_id == "read"
+    assert first.messages[1].content[0] == {"type": "text", "text": "original note"}
+    assert first.messages[1].content[1]["type"] == "text"
+    assert (
+        "log.txt" in first.messages[1].content[1]["text"]
+        or "chart.png" in first.messages[1].content[1]["text"]
+    )
+    for model in [
+        LambChatAnthropicChatModel(model="glm-5.4", api_key="test-only"),
+        LambChatOpenAIChatModel(model="test", api_key="test-only", use_responses_api=False),
+        LambChatOpenAIChatModel(model="test", api_key="test-only", use_responses_api=True),
+    ]:
+        payload = json.dumps(model._get_request_payload(first.messages))
+        assert "original note" in payload
+        assert "cHJpdmF0ZQ==" not in payload
+        assert "file_token" not in payload
+        assert '"type": "document"' not in payload
+        assert '"type": "input_file"' not in payload
+        assert '"type": "image"' not in payload
+
+
+async def test_legacy_tool_projection_leaves_user_attachments_and_native_files_alone():
+    messages = [
+        HumanMessage(
+            content=[
+                {
+                    "type": "file",
+                    "url": "https://app.example/api/upload/file/tool_binaries/session/user.txt",
+                }
+            ]
+        ),
+        ToolMessage(
+            name="read_file",
+            tool_call_id="r",
+            content=[
+                {"type": "file", "file_id": "file-1"},
+                {"type": "file", "base64": "YQ==", "mime_type": "application/pdf"},
+                {"type": "file", "url": "https://example.org/real.pdf"},
+            ],
+        ),
+    ]
+    request = Request(messages)
+    assert await ToolResultBinaryMiddleware().awrap_model_call(request, capture) is request
+
+
+async def test_replacing_a_private_file_keeps_the_explicit_cache_control():
+    cache_control = {"type": "ephemeral", "ttl": "1h"}
+    tool = ToolMessage(
+        tool_call_id="r",
+        content=[
+            {
+                "type": "file",
+                "url": "/api/upload/file/tool_binaries/notes.txt",
+                "cache_control": cache_control,
+            }
+        ],
+    )
+    first = await ToolResultBinaryMiddleware().awrap_model_call(Request([tool]), capture)
+    block = first.messages[0].content[0]
+    assert block["type"] == "text"
+    assert block["cache_control"] == cache_control
 
 
 @pytest.mark.parametrize("tool_name", ["read_file", "computer_use"])

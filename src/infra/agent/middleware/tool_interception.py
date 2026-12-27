@@ -8,6 +8,7 @@ import mimetypes
 import os
 import uuid
 from collections.abc import Awaitable, Callable, Iterator, Sequence
+from dataclasses import replace
 from tempfile import SpooledTemporaryFile
 from typing import TYPE_CHECKING, Any, get_args
 from urllib.parse import urljoin, urlsplit
@@ -22,6 +23,7 @@ from langchain.agents.middleware.types import (
 from langchain.tools import ToolRuntime
 from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool
+from langgraph.types import Command
 
 from src.agents.core.node_utils import (
     _download_image_as_data_url,
@@ -46,6 +48,8 @@ from src.infra.agent.middleware.binary_tool_blocks import (
     _redact_failed_binary_block,
     _redact_oversized_binary_block,
     _write_bytes_to_file,
+    binary_text_read_note,
+    tool_media_references,
 )
 from src.infra.async_utils import run_blocking_io, run_long_blocking_io
 from src.infra.image_utils import (
@@ -198,7 +202,7 @@ class ToolResultBinaryMiddleware(AgentMiddleware):
     ) -> ModelResponse[ResponseT]:
         from src.infra.agent.middleware.dead_attachment import without_image_inputs
 
-        messages = request.messages
+        messages = tool_media_references(request.messages)
         # Resume checkpoints created when image_analyze persisted images as tool artifacts.
         for index, pending in _pending_tool_results(request.messages):
             if pending.name != "image_analyze" or not isinstance(pending.artifact, dict):
@@ -345,10 +349,28 @@ class ToolResultBinaryMiddleware(AgentMiddleware):
 
         result = await handler(request)
 
-        # Only process ToolMessage results
-        if not isinstance(result, ToolMessage):
+        if isinstance(result, ToolMessage):
+            return await self._prepare_tool_result(result)
+        # Evidence and other stateful middleware return the observation in a
+        # Command. Only rewrite this call's message, never its evidence or peers.
+        if not isinstance(result, Command) or not isinstance(result.update, dict):
             return result
+        messages = result.update.get("messages")
+        if not isinstance(messages, list):
+            return result
+        call_id = request.tool_call.get("id")
+        for index, message in enumerate(messages):
+            if not isinstance(message, ToolMessage) or message.tool_call_id != call_id:
+                continue
+            prepared = await self._prepare_tool_result(message)
+            if prepared is message:
+                return result
+            updated = list(messages)
+            updated[index] = prepared
+            return replace(result, update={**result.update, "messages": updated})
+        return result
 
+    async def _prepare_tool_result(self, result: ToolMessage) -> ToolMessage:
         content = result.content
         if not isinstance(content, list):
             return result
@@ -372,6 +394,11 @@ class ToolResultBinaryMiddleware(AgentMiddleware):
                 and block.get("base64")
                 and block.get("type") in _BINARY_BLOCK_TYPES
             ):
+                if note := binary_text_read_note(result, block):
+                    # The UI uploads its copy. The model should inspect the
+                    # original file in the sandbox, not fetch a private URL.
+                    new_blocks.append(note)
+                    continue
                 b64_data = block.get("base64")
                 estimated_bytes = (
                     _estimated_base64_decoded_size(b64_data) if isinstance(b64_data, str) else 0
@@ -395,12 +422,8 @@ class ToolResultBinaryMiddleware(AgentMiddleware):
             else:
                 new_blocks.append(block)
 
-        return ToolMessage(
-            content=await self._format_uploaded_blocks_for_llm(new_blocks),
-            tool_call_id=result.tool_call_id,
-            name=getattr(result, "name", None),
-            status=getattr(result, "status", None),
-            artifact=getattr(result, "artifact", None),
+        return result.model_copy(
+            update={"content": await self._format_uploaded_blocks_for_llm(new_blocks)}
         )
 
     @staticmethod

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+import anthropic
 import httpx
 import httpx2
 import openai as openai_module
@@ -14,6 +15,7 @@ from src.infra.llm.retry import (
     is_retryable_model_error,
     model_failure_reason,
 )
+from src.kernel.errors import AppError, ErrorCode
 
 
 @pytest.mark.parametrize(
@@ -90,6 +92,46 @@ class _Model:
         if self.failures:
             raise self.failures.pop(0)
         return self.result
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+async def test_new_api_file_404_is_not_a_transient_500_or_an_auth_failure(provider):
+    error = {
+        "type": "new_api_error",
+        "message": "error getting file type: failed to download file, status code: 404 (request id: private-id)",
+    }
+    response = httpx2.Response(500, request=httpx2.Request("POST", "https://gateway.invalid"))
+    if provider == "anthropic":
+        cause = anthropic.InternalServerError("gateway", response=response, body={"error": error})
+    else:
+        cause = openai_module.InternalServerError("gateway", response=response, body=error)
+    wrapped = RuntimeError("model request failed")
+    wrapped.__cause__ = cause
+    assert not is_retryable_model_error(wrapped)
+    model = _Model([wrapped])
+    with pytest.raises(AppError) as raised:
+        await ainvoke_with_retry(model, "question", max_retries=2, retry_delay=0)
+    assert raised.value.error_code is ErrorCode.FILE_READ_FAILED
+    assert "private-id" not in raised.value.display_message
+    assert model.calls == 1
+
+
+@pytest.mark.parametrize(
+    "kind,message",
+    [
+        ("new_api_error", "error getting file type: failed to download file, status code: 503"),
+        ("new_api_error", "error getting file type: failed to download file, status code: 4040"),
+        ("new_api_error", "upstream model not found, status code: 404"),
+        ("server_error", "error getting file type: failed to download file, status code: 404"),
+    ],
+)
+def test_other_gateway_failures_keep_their_500_retry_policy(kind, message):
+    exc = anthropic.InternalServerError(
+        message,
+        response=httpx2.Response(500, request=httpx2.Request("POST", "https://gateway.invalid")),
+        body={"error": {"type": kind, "message": message}},
+    )
+    assert is_retryable_model_error(exc)
 
 
 async def test_fallback_keeps_handoff_tool_binding(monkeypatch):
