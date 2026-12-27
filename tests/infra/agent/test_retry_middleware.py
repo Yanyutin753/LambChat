@@ -19,6 +19,93 @@ class _Request:
         return _Request(kwargs.get("model", self.model), kwargs.get("messages", self.messages))
 
 
+@pytest.mark.parametrize("failure_at", ["only", "primary", "fallback"])
+async def test_gateway_file_404_stops_agent_retries_without_penalizing_the_channel(
+    monkeypatch, failure_at
+):
+    from collections import OrderedDict
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from langchain.agents import create_agent
+    from langchain_core.messages import HumanMessage
+    from langsmith import tracing_context
+
+    from src.infra.agent.middleware import retry
+    from src.infra.llm.anthropic_chat import LambChatAnthropicChatModel
+    from src.infra.llm.quota import QuotaChatMixin
+    from src.kernel.config import settings
+    from src.kernel.errors import AppError, ErrorCode
+
+    monkeypatch.setattr(settings, "LLM_MAX_RETRIES", 1)
+    monkeypatch.setattr(settings, "LLM_RETRY_DELAY", 0)
+    monkeypatch.setattr(QuotaChatMixin, "_quota_begin", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "src.agents.core.node_utils.resolve_model_image_url_mode", AsyncMock(return_value="url")
+    )
+    monkeypatch.setattr(
+        "src.agents.core.node_utils.resolve_model_supports_vision", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(retry, "_account_failures", OrderedDict())
+    reported = []
+
+    async def report(config_id, status):
+        reported.append((config_id, status))
+
+    monkeypatch.setattr(
+        "src.infra.agent.model_storage.get_model_storage",
+        lambda: SimpleNamespace(record_channel_failure=report),
+    )
+    calls = []
+
+    def respond(request):
+        name = request.url.host.split(".")[0]
+        calls.append(name)
+        if failure_at == "fallback" and name == "primary":
+            return httpx2.Response(503, json={"error": {"type": "api_error", "message": "busy"}})
+        return httpx2.Response(
+            500,
+            json={
+                "type": "error",
+                "error": {
+                    "type": "new_api_error",
+                    "message": "error getting file type: failed to download file, status code: 404 (request id: test)",
+                },
+            },
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+
+        def model(name):
+            return LambChatAnthropicChatModel(
+                model="glm-5.4",
+                api_key="test-only",
+                base_url=f"https://{name}.invalid",
+                http_async_client=client,
+                quota_model_config_id=name,
+                max_retries=0,
+            )
+
+        stack = create_retry_middleware(fallback_model=None if failure_at == "only" else "backup")
+        for layer in stack:
+            if isinstance(layer, ModelFallbackMiddleware):
+                layer._fallback_llm = model("backup")
+        graph = create_agent(model=model("primary"), middleware=stack)
+        with tracing_context(enabled=False), pytest.raises(AppError) as exc:
+            async for _ in graph.astream_events(
+                {"messages": [HumanMessage("Hello")]}, version="v2"
+            ):
+                pass
+    assert exc.value.error_code is ErrorCode.FILE_READ_FAILED
+    if failure_at == "fallback":
+        assert calls == ["primary", "primary", "backup"]
+        assert reported == [("primary", 503)]
+    else:
+        assert calls == ["primary"]
+        assert not retry._account_failures
+        assert not reported
+
+
 async def test_agent_retry_stack_recovers_current_sdk_disconnect(monkeypatch):
     from langchain.agents.middleware import ModelRetryMiddleware
 

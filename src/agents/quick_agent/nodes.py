@@ -25,6 +25,7 @@ from src.agents.core.node_utils import (
 from src.agents.core.subagent_prompts import build_response_language_section
 from src.agents.core.thinking import build_thinking_config
 from src.agents.quick_agent.prompt import QUICK_SYSTEM_PROMPT, SEARCH_HANDOFF_TOOL
+from src.infra.agent.middleware.binary_tool_blocks import tool_media_references
 from src.infra.agent.middleware.compact_history import compact_history
 from src.infra.agent.middleware.dead_attachment import without_image_inputs
 from src.infra.agent.middleware.image_url import prepare_image_messages
@@ -116,7 +117,7 @@ async def quick_agent_node(state: Dict[str, Any], config: RunnableConfig) -> Dic
 
     messages = [
         SystemMessage(content=_build_system_prompt(configurable)),
-        *history,
+        *tool_media_references(history),
         human_message,
     ]
 

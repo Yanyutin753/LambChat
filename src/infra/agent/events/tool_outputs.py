@@ -83,7 +83,21 @@ def _message_display_content(message: Any) -> Any:
 
 
 def extract_tool_output(out: Any) -> Any:
-    """Extract displayable content from LangGraph tool node output."""
+    """Give the presenter its own mutable blocks, including preformatted results."""
+    result = _extract_tool_output(out)
+    if isinstance(result, dict) and isinstance(result.get("blocks"), list):
+        # Uploads and redactions replace top-level fields in place. The graph may
+        # still be using the original blocks for evidence, checkpoints and the LLM.
+        return {
+            **result,
+            "blocks": [
+                block.copy() if isinstance(block, dict) else block for block in result["blocks"]
+            ],
+        }
+    return result
+
+
+def _extract_tool_output(out: Any) -> Any:
     if out is None:
         return ""
     if isinstance(out, str):
@@ -91,7 +105,7 @@ def extract_tool_output(out: Any) -> Any:
 
     if not isinstance(out, (dict, list, str)):
         if isinstance(out, tuple) and len(out) >= 1:
-            return extract_tool_output(out[0])
+            return _extract_tool_output(out[0])
         update = getattr(out, "update", None)
         if isinstance(update, dict):
             messages = update.get("messages")

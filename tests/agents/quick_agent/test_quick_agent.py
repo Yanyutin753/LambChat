@@ -11,6 +11,7 @@ from langchain_core.messages import (
     BaseMessage,
     HumanMessage,
     SystemMessage,
+    ToolMessage,
 )
 from langchain_core.outputs import ChatGeneration, ChatResult
 
@@ -126,6 +127,19 @@ async def test_quick_agent_node_sends_system_history_and_human_to_llm(monkeypatc
 
     assert [m.content for m in result["messages"]] == ["你好", "答案"]
     assert result["output"] == "答案"
+
+
+async def test_quick_agent_replays_legacy_tool_uploads_as_references(monkeypatch):
+    model = _FakeModel()
+    _patch_model(monkeypatch, model)
+    url = "/api/upload/file/tool_binaries/session/notes.txt"
+    tool = ToolMessage(content=[{"type": "file", "url": url}], name="read_file", tool_call_id="r")
+    options = {"_resolved_supports_vision": False, "_resolved_image_url_mode": "url"}
+    await quick_agent_node(_state("continue", [tool]), {"configurable": {"agent_options": options}})
+    projected = model.calls[0][1]
+    assert projected.content[0]["type"] == "text"
+    assert "notes.txt" in projected.content[0]["text"]
+    assert tool.content == [{"type": "file", "url": url}]
 
 
 async def test_quick_agent_node_injects_persona_and_language_sections(monkeypatch) -> None:

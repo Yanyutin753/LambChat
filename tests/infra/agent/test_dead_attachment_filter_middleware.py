@@ -207,10 +207,35 @@ async def test_caches_existence_results_across_calls():
         [{"type": "image_url", "image_url": {"url": _upload_url("image/u1/dead.png")}}]
     )
 
-    await middleware.awrap_model_call(_Request([message]), handler)
-    await middleware.awrap_model_call(_Request([message]), handler)
+    first = await middleware.awrap_model_call(_Request([message]), handler)
+    second = await middleware.awrap_model_call(_Request([message]), handler)
 
     assert len(calls) == 1  # 第二次调用复用缓存
+    assert first.messages[0].content[0]["type"] == "text"
+    assert second.messages[0].content == first.messages[0].content
+    assert message.content[0]["type"] == "image_url"
+
+
+async def test_dead_image_removes_all_url_variants_without_touching_other_media():
+    live = _message_with_blocks(
+        [{"type": "image_url", "image_url": {"url": _upload_url("image/u1/live.png")}}]
+    )
+    url = _upload_url("image/u1/gone.png")
+    dead = _message_with_blocks(
+        [
+            {"type": "image_url", "image_url": {"url": url}},
+            {"type": "image", "source": {"type": "url", "url": url + "?proxy=true"}},
+        ]
+    )
+
+    async def exists(keys):
+        return {"image/u1/live.png"}
+
+    middleware = DeadAttachmentFilterMiddleware(exists_checker=exists)
+    filtered = await middleware._filter_messages([live, dead])
+    assert [block["type"] for block in filtered[1].content] == ["text"]
+    assert filtered[0] is live
+    assert len(dead.content) == 2
 
 
 @pytest.mark.asyncio
