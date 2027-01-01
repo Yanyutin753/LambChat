@@ -18,6 +18,15 @@ from src.kernel.config import settings
 logger = get_logger(__name__)
 ROOT = Path(__file__).parent
 
+# Persona skill bindings are fixed at insert time ($setOnInsert), so a starter
+# persona created before a skill was added to its catalog entry never gains it.
+# On read, a persona whose binding is EXACTLY the old default is upgraded to the
+# current catalog binding; anything else (a skill added or removed by an admin)
+# is left alone. Keyed by the persona's catalog skill_name.
+LEGACY_PERSONA_BINDINGS: dict[str, list[str]] = {
+    "lambchat-documents": ["lambchat-documents", "lambchat-writing"],
+}
+
 
 @lru_cache(maxsize=1)
 def load_catalog() -> list[dict]:
@@ -149,6 +158,9 @@ def localize_starter_persona(preset, language: str):
         for field in ("name", "description"):
             if getattr(preset, field, None) == item[field]["en"]:
                 updates[field] = item[field].get(language, item[field]["en"])
+        legacy = LEGACY_PERSONA_BINDINGS.get(item["skill_name"])
+        if legacy is not None and list(getattr(preset, "skill_names", None) or []) == legacy:
+            updates["skill_names"] = list(item["skill_names"])
         return preset.model_copy(update=updates)
     return preset
 
