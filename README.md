@@ -10,7 +10,7 @@
 [![deepagents](https://img.shields.io/badge/deepagents-Latest-purple.svg)](https://github.com/langchain-ai/deepagents)
 [![MongoDB](https://img.shields.io/badge/MongoDB-Latest-green.svg)](https://www.mongodb.com/)
 [![Redis](https://img.shields.io/badge/Redis-Latest-red.svg)](https://redis.io/)
-[![License](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 
 [English](README.md) · [简体中文](README_CN.md) · [Documentation](https://yanyutin753.github.io/LambChat/en/) · [Contributing](CONTRIBUTING.md)
 
@@ -370,9 +370,9 @@ pnpm run docs:build
 
 ## License
 
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg?style=for-the-badge)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg?style=for-the-badge)](LICENSE)
 
-LambChat is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)**: MIT-style permissions for everyone, except that Anthropic, PBC and its affiliates are granted no rights to the Work. The full terms are in [LICENSE](LICENSE).
+LambChat is licensed under the **MIT + No Capture License (MITNC-1.1)**: MIT-style permissions for everyone, except that Excluded Parties — entities that train general-purpose AI models on publicly available third-party works and then restrict lawful research or VIP-gate frontier models — are granted no rights to the Work. `NC` means No Capture, not NonCommercial. The full terms are in [LICENSE](LICENSE).
 
 > **Note** — The project name **"LambChat"** and its logo may not be changed or removed.
 

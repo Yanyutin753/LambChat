@@ -34,6 +34,26 @@ def test_package_manifests_reference_existing_root_license_file() -> None:
     assert (frontend_dir / npm_license_rel).resolve() == root_license
 
 
+LICENSE_SPDX_ID = "LicenseRef-MITNC-1.1"
+
+
+def test_license_identifiers_agree_across_project_metadata() -> None:
+    """LICENSE, pyproject and CITATION must name the same MITNC revision."""
+    license_lines = (PROJECT_ROOT / "LICENSE").read_text(encoding="utf-8").splitlines()
+    license_name = LICENSE_SPDX_ID.removeprefix("LicenseRef-")
+    assert license_lines[:2] == [
+        f"MIT + No Capture License ({license_name})",
+        f"SPDX-License-Identifier: {LICENSE_SPDX_ID}",
+    ]
+
+    pyproject_text = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    pyproject = tomllib.loads(pyproject_text)
+    assert pyproject["project"]["license"] == LICENSE_SPDX_ID
+
+    citation_lines = (PROJECT_ROOT / "CITATION.cff").read_text(encoding="utf-8").splitlines()
+    assert f"license: {LICENSE_SPDX_ID}" in citation_lines
+
+
 def test_project_dependencies_do_not_reference_local_paths() -> None:
     pyproject = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text())
 
