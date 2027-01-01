@@ -91,12 +91,22 @@ dev = [
     "types-PyYAML>=6.0.12.20260906",
     "pre-commit>=4.7.0",
     "pyinstaller>=6.22.3",
+    { include-group = "pdf-tools" },
 ]
 # Desktop control uses the pinned native agent-desktop binary on every platform.
-# Quartz is retained only for the macOS lock-screen safety check.
+# Quartz is retained only for the macOS lock-screen check.
 cua = [
     "pillow>=12.3.0",
     "pyobjc-framework-Quartz>=11.1; sys_platform == 'darwin'",
+]
+# L0 (permissive) PDF libraries for the lambchat-pdf skill's tests. PyMuPDF (AGPL)
+# is deliberately NOT here: L1 tests install it into a --target dir through
+# `pdf_tools setup`, so it never enters uv.lock (research report §7.1).
+pdf-tools = [
+    "pypdf>=7.4.0",
+    "pikepdf>=10.21.0",
+    "reportlab>=5.2.0",
+    "fonttools>=4.69.0",
 ]
 
 [build-system]

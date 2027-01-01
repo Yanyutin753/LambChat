@@ -57,6 +57,8 @@ class Collection:
     def __init__(self, docs=None):
         self.docs = docs or []
         self.fail_path = None
+        self.fail_after = None  # (skill_name, n): raise on the n-th insert for that skill
+        self._inserts: dict[str, int] = {}
 
     async def find_one(self, query, projection=None):
         return next(
@@ -68,6 +70,11 @@ class Collection:
             raise RuntimeError("Interrupted installation")
         doc = next((d for d in self.docs if all(d.get(k) == v for k, v in query.items())), None)
         if doc is None and upsert:
+            if self.fail_after and query.get("skill_name") == self.fail_after[0]:
+                skill = query["skill_name"]
+                self._inserts[skill] = self._inserts.get(skill, 0) + 1
+                if self._inserts[skill] == self.fail_after[1]:
+                    raise RuntimeError("Interrupted installation")
             doc = {**query, **update.get("$setOnInsert", {})}
             self.docs.append(doc)
         if doc is not None:
@@ -118,7 +125,7 @@ async def test_initialization_preserves_existing_skill_and_disabled_state(stores
         }
     )
     await pack.ensure_user_starter_pack(uid)
-    assert len({d["skill_name"] for d in files.docs}) == 6
+    assert len({d["skill_name"] for d in files.docs}) == 7
     writing = [d for d in files.docs if d["skill_name"] == "lambchat-writing"]
     assert len(writing) == 1
     assert writing[0]["content"] == "My own instructions"
@@ -135,19 +142,30 @@ async def test_completed_installation_does_not_restore_deleted_skill(stores):
 
 async def test_interrupted_installation_resumes_without_overwriting_edits(stores):
     pack, uid, _, files, _ = stores
-    files.fail_path = "scripts/create_documents.py"
+    # Interrupt on the THIRD insert for the documents skill: __meta__ plus
+    # exactly one real file are in, whichever sorts first on this platform
+    # (Windows folds case, so scripts/… may precede SKILL.md; Linux does not).
+    # Edit that one during the retry; the resumed install must not overwrite it.
+    files.fail_after = ("lambchat-documents", 3)
     with pytest.raises(RuntimeError, match="Interrupted"):
         await pack.ensure_user_starter_pack(uid)
+    inserted = [
+        d["file_path"]
+        for d in files.docs
+        if d["skill_name"] == "lambchat-documents" and d["file_path"] != "__meta__"
+    ]
+    assert len(inserted) == 1
+    edited_path = inserted[0]
     for doc in files.docs:
-        if doc["skill_name"] == "lambchat-documents" and doc["file_path"] == "SKILL.md":
+        if doc["skill_name"] == "lambchat-documents" and doc["file_path"] == edited_path:
             doc["content"] = "Edited during retry"
-    files.fail_path = None
+    files.fail_after = None
     await pack.ensure_user_starter_pack(uid)
     document_files = {
         d["file_path"]: d["content"] for d in files.docs if d["skill_name"] == "lambchat-documents"
     }
-    assert document_files["SKILL.md"] == "Edited during retry"
-    assert "scripts/create_documents.py" in document_files
+    assert document_files[edited_path] == "Edited during retry"
+    assert "scripts/create_documents.py" in document_files and "SKILL.md" in document_files
 
 
 async def test_personas_are_public_bound_and_preserve_admin_edits(stores):
@@ -155,7 +173,7 @@ async def test_personas_are_public_bound_and_preserve_admin_edits(stores):
     await pack.ensure_starter_personas()
     roles.docs[0]["system_prompt"] = "Admin edited this role"
     await pack.ensure_starter_personas()
-    assert len(roles.docs) == 6
+    assert len(roles.docs) == 7
     assert roles.docs[0]["system_prompt"] == "Admin edited this role"
     for role in roles.docs:
         assert role["scope"] == "global" and role["visibility"] == "public"
@@ -202,7 +220,7 @@ async def test_malformed_existing_metadata_is_not_overwritten(stores):
         }
     )
     await pack.ensure_user_starter_pack(uid)
-    assert len({d["skill_name"] for d in files.docs}) == 6
+    assert len({d["skill_name"] for d in files.docs}) == 7
     assert (
         next(d for d in files.docs if d["skill_name"] == "lambchat-writing")["content"]
         == "not JSON"
@@ -338,3 +356,84 @@ def test_localized_persona_search_accepts_korean_and_russian(text):
     assert _build_persona_search_terms(text), (
         "valid localized names must not produce an empty query"
     )
+
+
+# ------------------------------------------------------- lambchat-pdf (Phase 1)
+
+
+def test_pdf_starter_entry_is_complete_in_five_languages():
+    from src.infra.onboarding.starter_pack import load_catalog
+
+    item = next(e for e in load_catalog() if e["skill_name"] == "lambchat-pdf")
+    langs = {"en", "zh", "ja", "ko", "ru"}
+    assert set(item["name"]) == langs and set(item["description"]) == langs
+    assert set(item["starter_prompts"][0]) == langs
+    assert item["icon"] in {
+        "icon:academic",
+        "icon:writing",
+        "icon:data",
+        "icon:productivity",
+        "icon:coding",
+    }
+    assert "lambchat-pdf" in item["skill_names"]
+
+
+async def test_document_assistant_binds_the_pdf_skill_for_new_users(stores):
+    pack, _, _, _, roles = stores
+    await pack.ensure_starter_personas()
+    docs = next(r for r in roles.docs if r["name"] == "Document assistant")
+    assert set(docs["skill_names"]) == {"lambchat-documents", "lambchat-writing", "lambchat-pdf"}
+
+
+def test_untouched_legacy_document_assistant_gains_the_pdf_skill_on_read():
+    # Personas are inserted with $setOnInsert, so users who got the document
+    # assistant before lambchat-pdf existed still carry the old binding. On
+    # read, a persona whose binding is EXACTLY the old default is upgraded;
+    # an edited binding (something added or removed) is left alone.
+    import hashlib
+
+    from src.infra.onboarding import starter_pack as pack
+    from src.kernel.schemas.persona_preset import PersonaPreset
+
+    item = next(e for e in pack.load_catalog() if e["skill_name"] == "lambchat-documents")
+    preset_id = hashlib.sha256(b"lambchat-documents").hexdigest()[:24]
+
+    def persona(skill_names):
+        return PersonaPreset(
+            id=preset_id,
+            scope="global",
+            name="Document assistant",
+            description=item["description"]["en"],
+            system_prompt="x",
+            visibility="public",
+            status="published",
+            skill_names=skill_names,
+        )
+
+    legacy = persona(["lambchat-documents", "lambchat-writing"])
+    assert pack.localize_starter_persona(legacy, "en").skill_names == [
+        "lambchat-documents",
+        "lambchat-writing",
+        "lambchat-pdf",
+    ]
+    edited = persona(["lambchat-documents"])
+    assert pack.localize_starter_persona(edited, "en").skill_names == ["lambchat-documents"]
+    extended = persona(["lambchat-documents", "lambchat-writing", "my-own-skill"])
+    assert pack.localize_starter_persona(extended, "en").skill_names == [
+        "lambchat-documents",
+        "lambchat-writing",
+        "my-own-skill",
+    ]
+    assert legacy.skill_names == ["lambchat-documents", "lambchat-writing"]  # input never mutated
+
+
+async def test_starter_pack_installs_the_pdf_skill_scripts_as_text(stores):
+    pack, uid, _, files, _ = stores
+    await pack.ensure_user_starter_pack(uid)
+    pdf = {d["file_path"]: d["content"] for d in files.docs if d["skill_name"] == "lambchat-pdf"}
+    assert "SKILL.md" in pdf and "REFERENCE.md" in pdf
+    assert "scripts/pdf_tools/__main__.py" in pdf
+    assert "scripts/pdf_tools/setup.py" in pdf
+    assert "scripts/pdf_tools/fitz_ops/redact.py" in pdf
+    assert all(isinstance(v, str) for v in pdf.values())  # UTF-8 text only (C6)
+    assert 'scripts/pdf_tools/__main__.py" <command> --spec spec.json' in pdf["SKILL.md"]
