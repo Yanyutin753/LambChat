@@ -69,7 +69,13 @@ def run(spec: dict[str, Any], args, report: Report, *, password: str | None = No
     )  # before `import pymupdf`: a missing tier must be L1Unavailable, not a traceback
     import pymupdf
 
-    from pdf_tools.fitz_ops import crop_line, load_platform_font, open_document, resolve_font
+    from pdf_tools.fitz_ops import (
+        crop_line,
+        load_platform_font,
+        open_document,
+        resolve_font,
+        warn_fullwidth_fallback,
+    )
 
     pairs = _pairs(spec)
     src = Path(need(spec, "input", str))
@@ -186,6 +192,7 @@ def run(spec: dict[str, Any], args, report: Report, *, password: str | None = No
                         "TEXT_SHRUNK_SIGNIFICANTLY",
                         f"page {pno + 1}: new text shrunk to {fitted:.1f}pt to fit the original width",
                     )
+                warn_fullwidth_fallback(report, source)
 
         # 4. residual check, font subsetting (only matters for embedded files), save
         for find, _r in pairs:

@@ -175,6 +175,47 @@ def test_replace_text_swaps_every_hit_and_leaves_everything_else(l1_target, tmp_
     assert text.count("Service agreement - page") == 2
 
 
+def test_ascii_replacement_never_warns_about_fullwidth_digits_even_without_any_cjk_font(
+    l1_target, tmp_path
+):
+    """Regression (CI, Linux runner with no CJK font installed): an all-ASCII
+    replacement such as a date is drawn with the built-in Helvetica, so the
+    FONT_FALLBACK_FULLWIDTH warning must not fire. It used to: the platform
+    font was loaded (and warned) before the per-hit font was resolved."""
+    src = dated_pdf(tmp_path / "doc.pdf")
+    out = tmp_path / "out.pdf"
+    proc, report = run_cli(
+        l1_target,
+        "replace-text",
+        "--spec",
+        spec(tmp_path, input=str(src), output=str(out), find=OLD, replace=NEW),
+        env_extra={"PDF_TOOLS_NO_CJK_FONT": "1"},  # simulate a machine without CJK fonts
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert report["status"] == "success", report
+    assert report["warnings"] == [], report["warnings"]
+    assert report["details"]["replacements"] == 4
+    assert {c["font_source"] for c in report["details"]["changes"]} == {"builtin-helv"}
+
+
+def test_cjk_replacement_still_warns_when_no_cjk_font_exists(l1_target, tmp_path):
+    """The warning is real when it applies: non-ASCII text with no font to draw
+    it falls back to MuPDF's china-s (full-width digits) and must say so."""
+    src = dated_pdf(tmp_path / "doc.pdf")
+    out = tmp_path / "out.pdf"
+    proc, report = run_cli(
+        l1_target,
+        "replace-text",
+        "--spec",
+        spec(tmp_path, input=str(src), output=str(out), find=OLD, replace="2025年6月30日"),
+        env_extra={"PDF_TOOLS_NO_CJK_FONT": "1"},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert report["status"] == "success_with_warnings", report
+    assert "FONT_FALLBACK_FULLWIDTH" in [w["code"] for w in report["warnings"]], report
+    assert {c["font_source"] for c in report["details"]["changes"]} == {"builtin"}
+
+
 def test_replace_text_each_hit_has_a_detail_with_a_crop_image(l1_target, tmp_path):
     src = dated_pdf(tmp_path / "doc.pdf", pages=1)
     out = tmp_path / "out.pdf"

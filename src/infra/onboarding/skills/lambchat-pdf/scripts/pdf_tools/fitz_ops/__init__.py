@@ -31,9 +31,15 @@ _FONT_CANDIDATES = {
 
 
 def find_cjk_font() -> str | None:
-    """First existing real CJK font file on this platform, or None."""
+    """First existing real CJK font file on this platform, or None.
+
+    `PDF_TOOLS_NO_CJK_FONT=1` forces None (diagnose a font-less sandbox, tests).
+    """
+    import os
     import sys
 
+    if os.environ.get("PDF_TOOLS_NO_CJK_FONT") == "1":
+        return None
     for p in _FONT_CANDIDATES.get(sys.platform, []):
         if Path(p).is_file():
             return p
@@ -79,12 +85,23 @@ def load_platform_font(explicit: str | None, report) -> tuple:
     cjk = find_cjk_font()
     if cjk:
         return pymupdf.Font(fontfile=cjk), "platform", cjk
+    # Not a warning yet: an all-ASCII replacement never uses this font (resolve_font
+    # picks the built-in Helvetica first). warn_fullwidth_fallback() fires only when
+    # a hit was actually drawn with it.
+    return pymupdf.Font("china-s"), "builtin", None
+
+
+def warn_fullwidth_fallback(report, source: str) -> None:
+    """Warn once per command if any replacement was drawn with the china-s fallback."""
+    if source != "builtin":
+        return
+    if any(w.get("code") == "FONT_FALLBACK_FULLWIDTH" for w in report.warnings):
+        return
     report.warn(
         "FONT_FALLBACK_FULLWIDTH",
-        "no real CJK font file found on this machine; the built-in CJK fallback renders digits full-width "
-        "(install fonts-noto-cjk or pass font_file)",
+        "no real CJK font file found on this machine; non-ASCII replacements were drawn with the "
+        "built-in CJK fallback, which renders digits full-width (install fonts-noto-cjk or pass font_file)",
     )
-    return pymupdf.Font("china-s"), "builtin", None
 
 
 def _extract_embedded(doc, xref: int, cache: dict, tmp_files: list[Path]):
