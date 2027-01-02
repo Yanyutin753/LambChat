@@ -142,6 +142,16 @@ def test_zhipu_glm5_receives_enabled_thinking() -> None:
     assert model.extra_body["thinking"] == {"type": "enabled"}
 
 
+def test_zhipu_thinking_models_disabled_omits_thinking_body() -> None:
+    # 智谱思考系不接受关闭思考（官方 400 [1210]：该模型始终思考，请使用
+    # low/high/max）；disabled 调用方（如后台记忆提取）必须省略 thinking body，
+    # 与 reasoning_effort 路径的 disabled→omit 策略一致，让模型走默认思考。
+    for model_name in ("glm-5.3", "glm-4.6"):
+        model = _openai_model("zhipu", model_name, {"type": "disabled"})
+        assert "thinking" not in (model.extra_body or {}), model_name
+        assert model.reasoning_effort is None, model_name
+
+
 def test_glm53_effort_reaches_openai_and_anthropic_payloads() -> None:
     from langchain_core.messages import HumanMessage
 
@@ -534,6 +544,9 @@ def test_disabled_thinking_explicitly_disables_glm_across_protocols() -> None:
     from langchain_core.messages import HumanMessage
 
     disabled = {"type": "disabled"}
+    # 智谱思考系不接受关闭思考（官方 400 [1210]：该模型始终思考，不支持关闭
+    # 思考；请使用 low/high/max）——zai Anthropic 兼容端点保留显式 disabled，
+    # 智谱官方 chat 端点改为省略 thinking body，让模型走默认思考。
     for name in ("glm-5.3", "glm-5.3-flash", "glm-4.6"):
         zai_model = _anthropic_model(name, disabled, provider="zai")
         payload = zai_model._get_request_payload([HumanMessage(content="extract json")])
@@ -542,7 +555,7 @@ def test_disabled_thinking_explicitly_disables_glm_across_protocols() -> None:
         assert zai_model.temperature == 0.7
 
         openai_model = _openai_model("zhipu", name, disabled)
-        assert openai_model.extra_body["thinking"] == {"type": "disabled"}, name
+        assert "thinking" not in (openai_model.extra_body or {}), name
         assert openai_model.reasoning_effort is None
 
 

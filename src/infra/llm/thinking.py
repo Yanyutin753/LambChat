@@ -153,7 +153,11 @@ def _resolve_zhipu_thinking_body(
     if not _is_zhipu_thinking_model(name):
         return None
     if _is_thinking_disabled(thinking):
-        return {"thinking": {"type": "disabled"}}
+        # 智谱思考系不接受关闭思考（官方 400 [1210]：该模型始终思考，不支持
+        # 关闭思考；请使用 low/high/max）。disabled 调用方（后台记忆提取等
+        # 结构化输出路径）省略 thinking body，与 reasoning_effort 的
+        # disabled→omit 策略一致，让模型走默认思考。
+        return None
     return {"thinking": {"type": "enabled"}}
 
 
